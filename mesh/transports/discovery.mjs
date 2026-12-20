@@ -91,7 +91,7 @@ function checked(entry, node) {
     throw Error("Invalid identity certificate");
   return { self: entry.self, ip: node.ip, nodeId: node.id, cert: cert.toString() };
 }
-export function advertise(me, local) {
+export function advertise(me, local, onHello) {
   const server = createServer({ maxHeaderSize: 2048, requestTimeout: 3000 }, async (req, res) => {
     try {
       if (req.method !== "GET" || req.url !== "/v1/identity") throw Error("Bad request");
@@ -102,6 +102,8 @@ export function advertise(me, local) {
       await verify(ip, client.id);
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(local));
+      if (req.headers["x-mesh-hello"] === "1" && !loadedPeers().some((p) => p.nodeId === client.id))
+        onHello?.(client);
     } catch {
       res.writeHead(403).end();
     }
@@ -110,10 +112,17 @@ export function advertise(me, local) {
   server.setTimeout(4000, (s) => s.destroy());
   return server.listen(port, me.ip);
 }
-async function fetchIdentity(me, node) {
+async function fetchIdentity(me, node, announce) {
   const entry = await new Promise((resolve, reject) => {
     const req = get(
-      { host: node.ip, localAddress: me.ip, port, path: "/v1/identity", agent: false },
+      {
+        host: node.ip,
+        localAddress: me.ip,
+        port,
+        path: "/v1/identity",
+        headers: announce ? { "X-Mesh-Hello": "1" } : {},
+        agent: false,
+      },
       (res) => {
         if (res.statusCode !== 200) {
           res.resume();
@@ -158,21 +167,22 @@ export function admit(entries, entry) {
     throw Error("Conflicting enrollment. Review existing pins.");
   return [...entries, entry];
 }
-export async function discoverPeers({ approveId, pin } = {}) {
-  const { me, nodes } = await inventory();
+export async function discoverPeers({ approveId, pin, announce = false, network } = {}) {
+  const { me, nodes } = network ?? (await inventory());
   const entries = loadedPeers();
   if (!entries.some((p) => p.nodeId === me.id && p.self === config.self))
     throw Error("Run mesh-tool doctor to initialize the local identity first");
   if (entries.some((p) => !p.nodeId)) throw Error("Run mesh-tool doctor to upgrade legacy pins");
   const candidates = nodes.filter(
-    (n) => n.id !== me.id && n.online && allowed(n, me) && !entries.some((p) => p.nodeId === n.id),
+    (n) =>
+      n.id !== me.id && n.online && allowed(n, me) && (announce || !entries.some((p) => p.nodeId === n.id)),
   );
   const found = [];
   for (let i = 0; i < candidates.length; i += 6) {
     await Promise.all(
       candidates.slice(i, i + 6).map(async (n) => {
         try {
-          found.push({ entry: await fetchIdentity(me, n), node: n });
+          found.push({ entry: await fetchIdentity(me, n, announce), node: n });
         } catch {
           /* most tailnet devices do not run mesh */
         }
@@ -186,6 +196,7 @@ export async function discoverPeers({ approveId, pin } = {}) {
       const pending = [],
         added = [];
       for (const { entry, node } of found) {
+        if (current.some((p) => p.nodeId === node.id)) continue;
         const summary = info(entry);
         const explicit = approveId === node.id && pin === summary.fingerprint;
         const tag = config.autoEnrollTag;
@@ -217,5 +228,5 @@ export async function approve(id, pin) {
 export function pendingPeers() {
   if (!existsSync(candidatesFile)) return [];
   const value = JSON.parse(readFileSync(candidatesFile, "utf8"));
-  return Date.now() - value.at < 180000 ? value.pending : [];
+  return value.pending;
 }

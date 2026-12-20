@@ -77,14 +77,14 @@ export async function startWorker({ harness, name, host, createDriver, prompt, l
   };
   const inbox = join(root, "inbox", me.id);
   const registration = join(root, "agents", instance + ".json");
-  const socket = join(root, "sock", instance + ".sock");
+  const preferred = join(root, "sock", instance + ".sock");
+  const socket = Buffer.byteLength(preferred) > 103 ? join("/tmp", "mesh-" + instance + ".sock") : preferred;
   const history = join(root, "state", me.id + ".jsonl");
   for (const dir of [inbox, ...["agents", "sock", "state"].map((d) => join(root, d))])
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   let driver,
     server,
     watcher,
-    timer,
     closed = false,
     active = false;
   const input = prompt ? [prompt] : [];
@@ -172,7 +172,7 @@ export async function startWorker({ harness, name, host, createDriver, prompt, l
         const { from, text } = JSON.parse(readFileSync(path, "utf8"));
         if (typeof text !== "string") throw Error("Invalid message");
         const source =
-          !from || from.id === "rex"
+          !from || ["rex", "mesh-tool"].includes(from.id)
             ? "CLI notice (one-way)"
             : "Mesh message from " + from.host + "/" + from.name;
         return { text: source + ":\n" + text, path };
@@ -218,7 +218,6 @@ export async function startWorker({ harness, name, host, createDriver, prompt, l
   function close() {
     if (closed) return;
     closed = true;
-    clearInterval(timer);
     watcher?.close();
     server?.close();
     rmSync(registration, { force: true });
@@ -234,7 +233,7 @@ export async function startWorker({ harness, name, host, createDriver, prompt, l
       mode: 0o600,
     });
     me.model = driver.model;
-    if (Buffer.byteLength(socket) <= 103) {
+    {
       server = createServer((client) => {
         client.on("error", () => {});
         client.setTimeout(2000, () => client.destroy());
@@ -247,12 +246,21 @@ export async function startWorker({ harness, name, host, createDriver, prompt, l
       await once(server, "listening");
       me.sock = socket;
     }
-    watcher = watch(inbox, wake);
-    watcher.on("error", (e) => log(e.message));
-    timer = setInterval(() => {
-      if (!me.sock) save();
-      wake();
-    }, 10000);
+    function subscribe() {
+      watcher = watch(inbox, wake);
+      watcher.once("error", (e) => {
+        log(e.message);
+        watcher.close();
+        if (closed) return;
+        try {
+          subscribe();
+        } catch (err) {
+          log(err.message);
+        }
+        wake();
+      });
+    }
+    subscribe();
     save();
     log("Ready: " + host + "/" + name + " (" + harness + ")");
     wake();

@@ -70,7 +70,10 @@ async function liveEntries(match = () => true) {
         try {
           unlinkSync(join(AGENTS, f));
         } catch {}
-        const path = join(MESH, "sock", a.instance + ".sock");
+        const path =
+          a.sock === join("/tmp", "mesh-" + a.instance + ".sock")
+            ? a.sock
+            : join(MESH, "sock", a.instance + ".sock");
         if (a.sock === path) {
           try {
             unlinkSync(path);

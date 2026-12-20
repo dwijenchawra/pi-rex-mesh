@@ -12,8 +12,7 @@
  *         ~/.rex-mesh/mesh/state/              host cache, per-session task/lastReply, sync log
  *
  * Event-driven (v15): messages wake us through the socket knock and an fs.watch on the inbox (FSEvents/inotify);
- * self-reload through an fs.watch on this file; Rex tab name refreshes on each turn. A 5-minute inbox scan
- * stays as a safety net in case the OS drops a file event.
+ * self-reload through an fs.watch on this file; Rex tab name refreshes on each turn.
  */
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -142,9 +141,7 @@ const selfHost = (): string => {
 export default function (pi: ExtensionAPI) {
   let ctxRef: ExtensionContext | undefined;
   let me: Agent | undefined;
-  let timer: NodeJS.Timeout | undefined; // 5-minute safety-net inbox scan (and master's remote dashboard refresh)
   let server: Server | undefined;
-  let heartbeat: NodeJS.Timeout | undefined;
   const watchers: FSWatcher[] = [];
   let pinned = false; // name set by PI_MESH_NAME, a pi session name, or rename_self; otherwise follows the Rex tab
   let rexSyncing = false;
@@ -248,17 +245,11 @@ export default function (pi: ExtensionAPI) {
 
   // ---------- self-reload when this file is updated ----------
   let reloading = false;
-  let reloadRetry: NodeJS.Timeout | undefined;
   async function maybeSelfReload() {
     const ctx = ctxRef as any;
     if (reloading || !ctx?.hasUI || !me?.rex || fileHash(SELF_FILE) === loadedHash || !loadedHash) return;
     if (!ctx.isIdle?.() || ctx.hasPendingMessages?.() || (ctx.ui.getEditorText?.() ?? "x") !== "") {
-      // Busy or the user is typing: try again later (also retried on every agent_settled). Only runs while an update is pending.
-      if (!reloadRetry)
-        reloadRetry = setTimeout(() => {
-          reloadRetry = undefined;
-          maybeSelfReload();
-        }, 30_000);
+      // Reconsider the update at the next settled turn.
       return;
     }
     reloading = true;
@@ -348,7 +339,8 @@ export default function (pi: ExtensionAPI) {
           c.removeAllListeners("data");
           const cmd = buf.trim();
           if (cmd === "knock") drainSoon();
-          c.end(cmd === "knock" || cmd === "ping" ? "ok\n" : "?\n");
+          if (cmd === "changed") dashSoon();
+          c.end(["knock", "ping", "changed"].includes(cmd) ? "ok\n" : "?\n");
         });
       });
       server.once("error", reject);
@@ -361,7 +353,13 @@ export default function (pi: ExtensionAPI) {
     try {
       mkdirSync(dir, { recursive: true });
       const w = watch(dir, (_ev, f) => onChange(f ? String(f) : null));
-      w.on("error", () => {});
+      w.once("error", (error) => {
+        console.warn("Mesh watch interrupted", error);
+        w.close();
+        if (!me) return;
+        watchDir(dir, onChange);
+        onChange(null);
+      });
       w.unref();
       watchers.push(w);
     } catch {}
@@ -398,7 +396,7 @@ export default function (pi: ExtensionAPI) {
       const p = join(dir, f);
       const attempt = pending.get(p);
       // Pi may reject asynchronously without emitting message_end. Retry only
-      // once idle and after the safety interval, never during a long turn.
+      // on a later wake after the grace period, never during a long turn.
       if (attempt && (!ctxRef.isIdle() || Date.now() - attempt.since < 300_000)) continue;
       let msg: any;
       try {
@@ -407,10 +405,9 @@ export default function (pi: ExtensionAPI) {
         continue;
       }
       const from = msg.from ? fullName(msg.from) : "unknown";
-      const text =
-        msg.from?.id === "rex"
-          ? `CLI notice (one-way) from ${from}:\n\n${msg.text}`
-          : `📨 Message from ${from}:\n\n${msg.text}\n\n(To reply, call send_message with to="${from}".)`;
+      const text = ["rex", "mesh-tool"].includes(msg.from?.id)
+        ? `CLI notice (one-way) from ${from}:\n\n${msg.text}`
+        : `📨 Message from ${from}:\n\n${msg.text}\n\n(To reply, call send_message with to="${from}".)`;
       pending.set(p, { text, since: Date.now() });
       try {
         pi.sendUserMessage(text, { deliverAs: "steer" });
@@ -472,19 +469,14 @@ export default function (pi: ExtensionAPI) {
     // Socket first, then announce: a registry entry with `sock` must always have a listener behind it.
     try {
       mkdirSync(SOCKS, { recursive: true, mode: 0o700 });
-      const path = join(SOCKS, `${me.instance}.sock`);
-      if (Buffer.byteLength(path) > 103) throw new Error("socket path too long");
+      const preferred = join(SOCKS, me.instance + ".sock");
+      const path =
+        Buffer.byteLength(preferred) > 103 ? join("/tmp", "mesh-" + me.instance + ".sock") : preferred;
       await startSocket(path);
       me.sock = path;
     } catch (err) {
-      const warning = `mesh: socket unavailable; using legacy heartbeat: ${err}`;
-      if (ctx.hasUI) ctx.ui.notify(warning, "warning");
-      else console.warn(warning);
-      heartbeat = setInterval(() => {
-        save();
-        drainInbox();
-      }, 1000);
-      heartbeat.unref();
+      me = undefined;
+      throw Error("Mesh socket unavailable: " + err);
     }
     save();
     watchDir(join(INBOX, id), () => drainSoon());
@@ -499,20 +491,10 @@ export default function (pi: ExtensionAPI) {
     core(["hosts"])
       .then(() => syncRex())
       .catch(() => syncRex());
-    // Safety net only (a dropped FS event, or legacy senders without a knock). Master also refreshes remote hosts here.
-    timer = setInterval(() => {
-      drainInbox();
-      if (me?.name === "master") reportDashboard();
-      maybeSelfReload();
-    }, 300_000);
-    timer.unref();
   });
 
   pi.on("session_shutdown", async () => {
-    if (timer) clearInterval(timer);
-    if (heartbeat) clearInterval(heartbeat);
     pending.clear();
-    if (reloadRetry) clearTimeout(reloadRetry);
     for (const w of watchers.splice(0)) {
       try {
         w.close();
@@ -566,6 +548,7 @@ export default function (pi: ExtensionAPI) {
     me.sessionFile = ctx.sessionManager.getSessionFile();
     save();
     syncRex();
+    if (me.name === "master") dashSoon();
     drainSoon(); // anything that queued up during the turn
     maybeSelfReload(); // an update that landed while we were busy
   });

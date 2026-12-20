@@ -1,11 +1,12 @@
 import { PROTOCOL_VERSION } from "../core/protocol.mjs";
+import { watchNetwork, coalesce } from "./events.mjs";
 import tls from "node:tls";
 import { X509Certificate, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, chmodSync } from "node:fs";
+import { watch, existsSync, mkdirSync, readFileSync, chmodSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { config, atomicJSON } from "../core/paths.mjs";
+import { root as meshRoot, config, atomicJSON } from "../core/paths.mjs";
 import {
   directory as root,
   tailIP,
@@ -183,8 +184,8 @@ export async function tailIdentity() {
   return { ...identity(config.self), nodeId: me.id };
 }
 // Upgrade v20 pins once. Afterwards stable IDs, never stale IPs, select routes.
-async function snapshot() {
-  const { nodes, me } = await inventory();
+async function snapshot(network) {
+  const { nodes, me } = network ?? (await inventory());
   let original = loadedPeers();
   if (!original.length) {
     original = [await tailIdentity()];
@@ -204,7 +205,7 @@ async function snapshot() {
   cfg.authorize = (peer, operation) => {
     if (config.permissions && operation !== "ping") {
       const grants = Object.hasOwn(config.permissions, peer.label) ? config.permissions[peer.label] : [];
-      if (!Array.isArray(grants) || !grants.includes(operation))
+      if (!Array.isArray(grants) || !grants.includes(operation === "changed" ? "list" : operation))
         throw Error("Operation denied by mesh permissions");
     }
     return verify(peer.ip, peer.nodeId, peer.requiredTag);
@@ -241,37 +242,84 @@ export async function route(label, [op, ...args]) {
   const { cfg } = await snapshot();
   return request(cfg, label, op, args);
 }
+
+// A broken subscription invalidates the local view. Stop serving it and let
+// launchd/systemd restart with an initial snapshot and fresh watches.
 export async function serveMesh() {
-  const { dispatch } = await import("../meshctl.mjs");
-  let last,
-    listener,
-    beacon,
-    refreshing = false;
-  async function refresh() {
-    if (refreshing) return;
-    refreshing = true;
-    try {
-      const { entries, me, cfg } = await snapshot();
-      const key = JSON.stringify(entries);
-      if (key !== last) {
-        listener?.close();
-        beacon?.close();
-        listener = serve(cfg, dispatch);
-        beacon = advertise(
-          me,
-          entries.find((p) => p.self === config.self),
-        );
-        last = key;
-      }
-    } finally {
-      refreshing = false;
-    }
+  const { dispatch, knock } = await import("../meshctl.mjs");
+  const { find } = await import("../core/registry.mjs");
+  const agents = join(meshRoot, "agents");
+  for (const dir of [agents, root]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let key, topology, listener, beacon, current, notice;
+  const fatal = (err) => {
+    console.error("Mesh subscription stopped:", err.message);
+    process.exit(1);
+  };
+  const warn = (err) => console.error(err.message);
+  async function dashboard() {
+    const master = await find("master");
+    if (master?.sock) await knock(master.sock, "changed");
   }
-  await refresh();
-  const warn = (e) => console.error(e.message);
-  const update = () => refresh().catch(warn);
-  setInterval(update, 15000);
-  const discover = () => discoverPeers().then(update).catch(warn);
-  discover();
-  setInterval(discover, 60000);
+  function handle(args, peer) {
+    if (args[0] === "changed") return dashboard().then(() => "ok");
+    return dispatch(args, peer);
+  }
+  // Send invalidations only to hosts allowed to read this registry.
+  function changed() {
+    clearTimeout(notice);
+    notice = setTimeout(() => {
+      if (!current) return;
+      for (const label of current.peers.keys()) {
+        if (label === current.self) continue;
+        if (config.permissions && !config.permissions[label]?.includes?.("list")) continue;
+        request(current, label, "changed").catch(() => {});
+      }
+    }, 150);
+  }
+  let announce = false;
+  const discover = coalesce(async () => {
+    const hello = announce;
+    announce = false;
+    await discoverPeers({ announce: hello });
+  }, warn);
+  const refresh = coalesce(async () => {
+    const network = await inventory();
+    const { entries, me, cfg } = await snapshot(network);
+    const next = JSON.stringify([entries, me]);
+    const view = JSON.stringify(network.nodes.sort((a, b) => a.id.localeCompare(b.id)));
+    const pinsChanged = next !== key;
+    if (pinsChanged) {
+      listener?.close();
+      beacon?.close();
+      current = cfg;
+      listener = serve(cfg, handle);
+      beacon = advertise(
+        me,
+        entries.find((p) => p.self === config.self),
+        () => discover(),
+      );
+      key = next;
+    }
+    if (pinsChanged || view !== topology) {
+      announce = true;
+      topology = view;
+      void discover();
+      dashboard().catch(warn);
+      changed();
+    }
+  }, fatal);
+  const pins = watch(root, (_, file) => {
+    if (!file || file === "peers.json") void refresh();
+  });
+  pins.on("error", fatal);
+  const registry = watch(agents, (_, file) => {
+    if (!file || file.endsWith(".json")) changed();
+  });
+  registry.on("error", fatal);
+  const stop = watchNetwork(() => void refresh(), fatal);
+  for (const signal of ["SIGINT", "SIGTERM"])
+    process.once(signal, () => {
+      stop();
+      process.exit(0);
+    });
 }

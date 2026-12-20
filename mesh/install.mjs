@@ -40,6 +40,7 @@ export const FILES = [
   "mesh/service.mjs",
   "mesh/tailscale.mjs",
   "mesh/transports/discovery.mjs",
+  "mesh/transports/events.mjs",
   "mesh/transports/rex.mjs",
   "mesh/transports/rexec.lua",
   "mesh/transports/tailscale.mjs",

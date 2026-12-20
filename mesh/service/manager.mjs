@@ -66,7 +66,11 @@ export async function service(action) {
     if (!mac) run("daemon-reload");
     return;
   }
-  if (action === "restart") return mac ? run("kickstart", "-k", domain + "/" + label) : run("restart", label);
+  if (action === "restart") {
+    if (!existsSync(serviceFile)) throw Error("Mesh service is not installed");
+    // Boot out gracefully so the LocalAPI subprocess exits with the daemon.
+    return mac ? service("install") : run("restart", label);
+  }
   mkdirSync(join(dir, "tailnet"), { recursive: true, mode: 0o700 });
   const args = [process.execPath, cli, "serve"];
   const plist =

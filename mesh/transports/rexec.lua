@@ -14,15 +14,11 @@ local b, err = rex.session.new_block{
 if not b then error("new_block: " .. tostring(err), 0) end
 local id = b.block_id
 
-local deadline, payload, text = os.time() + timeout, nil, ""
-while os.time() <= deadline do
-  local r = rex.block.call(T, "format", { block_id = id, format = "text", unwrap = true })
-  text = (r and r.content) or text
-  local flat = text:gsub("%s+", "")
-  payload = flat:match("MESH>([A-Za-z0-9+/=]*)<MESH")
-  if payload then break end
-  rex.sleep(0.05)
-end
+-- Wait for the terminal event, then read the finished output once.
+rex.wait("terminal.child_exited", { block_id = id }, timeout)
+local r = rex.block.call(T, "format", { block_id = id, format = "text", unwrap = true })
+local text = (r and r.content) or ""
+local payload = text:gsub("%s+", ""):match("MESH>([A-Za-z0-9+/=]*)<MESH")
 rex.call("block.close", { session_id = rex.session_id, block_id = id })
 if not payload then error("no reply within " .. timeout .. "s: " .. text:sub(-300), 0) end
 return payload

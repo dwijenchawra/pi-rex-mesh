@@ -76,15 +76,23 @@ mesh-tool service install
 mesh-tool discover
 ```
 
-1. The service reads `tailscale status --json` every minute. It asks eligible online peers for `GET /v1/identity` over the private tailnet. This endpoint exposes only a public certificate, device ID, label and IP. Both ends check the peer with `tailscale whois --json`. By default, only untagged devices with the same owner qualify.
+1. The service subscribes to the Tailscale LocalAPI event stream using `tailscale debug watch-ipn --initial-status --peer-changes --peer-patches=false`. Use a client that supports these options. On startup and relevant changes it reads `tailscale status --json` to reconcile the inventory. It asks eligible online peers for `GET /v1/identity` over the private tailnet. This endpoint exposes only a public certificate, device ID, label and IP. Both ends check the peer with `tailscale whois --json`. By default, only untagged devices with the same owner qualify.
 2. Compare the pending fingerprint and device ID with the remote computer's own entry in `mesh-tool doctor` through a trusted channel. Run `mesh-tool approve NODE_ID SHA256_FINGERPRINT` with those exact values. Repeat on the other end. Approval fetches the current advertisement again. Each communicating pair needs reciprocal trust.
-3. Wait up to 15 seconds for listeners to reload pins. Run `mesh-tool --transport tailscale hosts` to check connectivity. The stable Tailscale ID follows address changes. Reusing an IP or changing a certificate cannot silently replace an enrolled identity.
+3. Listeners watch the enrollment directory and reload pins when the file changes. Run `mesh-tool --transport tailscale hosts` to check connectivity. The stable Tailscale ID follows address changes. Reusing an IP or changing a certificate cannot silently replace an enrolled identity.
 4. For optional automatic enrollment, set `"autoEnrollTag": "tag:mesh"` on participating hosts and apply that restricted tag to those devices in Tailscale. Anyone able to grant the tag can authorize new mesh peers. Losing the tag blocks access for tag-enrolled peers. Leave this setting absent for manual approval.
 5. To restrict inbound direct operations, add e.g. `"permissions": {"worker": ["list", "read"]}`. With this field present, unlisted hosts have only authenticated ping access. Available grants are `list`, `read`, `deliver` and `spawn`. Even `list` can reveal tasks and recent replies. Restart the service after changing configuration.
 
 `mesh-tool service install` manages a user LaunchAgent on macOS or a systemd user unit on Linux. Use `mesh-tool service status`, `restart` or `remove` as needed. `mesh-tool serve` runs in the foreground. `mesh-tool doctor` reports reachability and certificates with fewer than 30 days remaining. Certificates last one year. Renewal is manual.
 
 To revoke a peer, remove any automatic enrollment tag first, then remove its object from `~/.rex-mesh/mesh/tailnet/peers.json` on every other host. To rotate a certificate, stop the affected service with `mesh-tool service remove`, move its `private.pem` and `public.pem` together to a secure backup, and move its `peers.json` aside. Revoke the previous pin on other machines. Run `doctor`, reinstall the service and reapprove the affected pairs. Never transfer private keys between hosts.
+
+### Event delivery and recovery
+
+- At startup the listener announces itself to eligible online devices through the identity request. The receiving service verifies the device, then requests its identity without echoing the announcement. This covers starting mesh on a device that was already online. An announcement cannot approve a pin.
+- The mesh has no periodic discovery, inbox scans, registry heartbeat or dashboard refresh. Peer events trigger reconciliation. Enrollment file changes trigger a listener refresh. Registered direct hosts send authenticated registry change notices so a local `master` dashboard can refresh. Rex-only dashboards refresh on local changes, messages and settled turns.
+- Agents check their inbox on startup and use socket notifications and filesystem watches thereafter. Launchers wait for matching registration events. Hidden Rex commands wait for `terminal.child_exited`. Timeouts bound individual requests and waits. Short debounce timers combine bursts of changes.
+- If the LocalAPI stream or service watcher fails, the service exits. The installed supervisor restarts it with a fresh snapshot. Restart a foreground `mesh-tool serve` manually. If both a socket notification and a filesystem event are silently lost, delivery may wait until the next wake or agent restart. Use `mesh-tool discover` to refresh discovery on demand.
+- For an upgrade from v22, restart the service and existing workers and reload Pi to retire any old timers.
 
 ### Pi tools
 
@@ -115,7 +123,7 @@ Only explicitly launched Codex workers join. Each runs its own local `codex app-
 
 The default Codex sandbox is read-only. A host owner can set `"codexSandbox": "workspace-write"` in that host's `~/.rex-mesh/mesh.json` to enable workspace edits for new workers. The adapter refuses interactive approval requests. Mesh tools still have access to trusted peers, including cross-host spawning. Treat every sender as trusted. Never use this mesh as a security boundary.
 
-A Codex worker serializes messages behind the current turn. The adapter removes an inbox file after Codex accepts a turn. It retries failed submissions while the worker is live. A stopped worker leaves its thread and normalized history on disk. A replacement gets a fresh ID. To replay unaccepted messages, run `mesh-tool pending` on the original computer, start a replacement with the same name, harness and working directory, then run `mesh-tool recover OLD_ID NAME` there. Recovery does not resume a Codex thread. `mesh-tool read` exposes user and assistant text, tool names and errors from that worker, excluding internal reasoning. Agent names must be unique on a host. Use the full `host/name` when multiple hosts have the same name.
+A Codex worker serializes messages behind the current turn. The adapter removes an inbox file after Codex accepts a turn. Unaccepted input stays on disk until another wake or explicit recovery. A stopped worker leaves its thread and normalized history on disk. A replacement gets a fresh ID. To replay unaccepted messages, run `mesh-tool pending` on the original computer, start a replacement with the same name, harness and working directory, then run `mesh-tool recover OLD_ID NAME` there. Recovery does not resume a Codex thread. `mesh-tool read` exposes user and assistant text, tool names and errors from that worker, excluding internal reasoning. Agent names must be unique on a host. Use the full `host/name` when multiple hosts have the same name.
 
 If Rex address books differ, put a `routes` object mapping mesh labels to existing Rex endpoints and a `self` label in each machine's `~/.rex-mesh/mesh.json`. Routes override host discovery. This file stays local and is never synced. Run `mesh-tool hosts` to refresh the cache.
 
@@ -142,7 +150,7 @@ mesh-tool sync            # all other configured Rex hosts
 - Sync is **explicit**. Listing agents does not distribute code or turn on Tailscale. Sync ships the installed files, not the checkout, and skips peers with the same or a higher `mesh/VERSION`. `--force` permits downgrades and replacement of modified files. Review targets first.
 - Installation records hashes in `~/.rex-mesh/mesh/installed.json`. Conflicting unmanaged files or local edits stop installation or removal. Inspect first; `./install.sh --force` can migrate an older manual install. Replaced and removed files are backed up under `mesh/backups/`. A backup is not automatically restored by uninstall.
 - Restart Pi or run `/reload` after changes. Uninstall does not stop running agents, remove runtime data or modify Rex configuration. An installed peer can reinstall the package if explicitly synced to this host.
-- Local installs honor `PI_CODING_AGENT_DIR`. Remote operations assume the default `~/.rex-mesh` on the target. With long socket paths, Pi warns and falls back to a heartbeat.
+- Local installs honor `PI_CODING_AGENT_DIR`. Remote operations assume the default `~/.rex-mesh` on the target. Long socket paths use a random short path under `/tmp`. A failed socket bind stops registration.
 - This package excludes Slack, journal tooling, personal Rex menus, credentials, transcripts and host configuration. No `master` agent is required.
 
 ## Internals

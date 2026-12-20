@@ -1,5 +1,15 @@
 # Changelog
 
+## 24
+
+- Force CLI mode for the macOS Tailscale subscription under launchd. Apply list permissions to dashboard change signals.
+
+## 23
+
+- Replace periodic discovery and address refresh with LocalAPI peer notifications, startup announcements and enrollment file watches.
+- Replace inbox scans, heartbeat fallback, dashboard sweeps, launch and lock checks, and hidden Rex terminal polling with event-driven wakeups.
+- Reconcile on startup and restart the managed service if its event stream fails.
+
 ## 22
 
 - Retry transient launchd error 5 while macOS releases a previous service label.
