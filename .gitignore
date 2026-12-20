@@ -8,3 +8,7 @@ mesh/backups/
 mesh/installed.json
 
 mesh/tailnet/
+
+mesh/reservations/
+mesh/receipts/
+/mesh.json

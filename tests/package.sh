@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 export HOME="$t/local home" REX_BIN_DIR="$t/bin" PEER="$t/peer home"
-unset PI_CODING_AGENT_DIR
+unset PI_CODING_AGENT_DIR MESH_TRANSPORT
 mkdir -p "$HOME" "$REX_BIN_DIR" "$PEER"
 export PATH="$REX_BIN_DIR:$PATH"
 ln -s /usr/bin/true "$REX_BIN_DIR/pi"
@@ -24,16 +24,27 @@ else if(peer&&a.includes('do')){
 console.log(JSON.stringify(reply));
 JS
 chmod +x "$REX_BIN_DIR/rex"
-d="$HOME/.pi/agent"
+d="$HOME/.rex-mesh"
 ./install.sh --dry-run
 test ! -e "$d"
 ./install.sh
+legacy="$HOME/.pi/agent"
+mv "$d/mesh" "$d/bin" "$legacy/"
+echo '{"self":"local"}' > "$legacy/mesh.json"
+touch "$legacy/mesh/keep"
+./install.sh --dry-run
+test ! -L "$legacy/mesh"
+./install.sh
+test -L "$legacy/mesh"
+test -e "$d/mesh/keep"
+test -x "$legacy/bin/mesh-tool"
+cmp "$legacy/mesh.json" "$d/mesh.json"
 ./install.sh | grep 'no file changes'
 test "$("$d/bin/mesh-tool" version)" = "$(cat mesh/VERSION)"
 "$d/bin/mesh-tool" sync worker
 cmp "$PEER/.pi/agent/extensions/pi-mesh.ts" extensions/pi-mesh.ts
-for f in harnesses worker codex launchers service tailscale; do cmp "$PEER/.pi/agent/mesh/$f.mjs" "mesh/$f.mjs"; done
-test -x "$PEER/.pi/agent/bin/mesh-tool"
+for f in harnesses worker codex launchers service tailscale; do cmp "$PEER/.rex-mesh/mesh/$f.mjs" "mesh/$f.mjs"; done
+test -x "$PEER/.rex-mesh/bin/mesh-tool"
 "$d/bin/mesh-tool" sync worker | grep 'Already at'
 if "$d/bin/mesh-tool" sync missing; then exit 1; fi
 printf '\n// personal edit\n' >> "$d/mesh/meshctl.mjs"
@@ -42,10 +53,10 @@ if ./uninstall.sh; then exit 1; fi
 ./install.sh --force
 grep 'personal edit' "$d"/mesh/backups/*/mesh/meshctl.mjs
 mkdir -p "$d/mesh/inbox"
-touch "$d/mesh/inbox/keep" "$d/extensions/other.ts"
+touch "$d/mesh/inbox/keep" "$HOME/.pi/agent/extensions/other.ts"
 ./uninstall.sh
 test ! -e "$d/bin/mesh-tool"
-test ! -e "$d/extensions/pi-mesh.ts"
+test ! -e "$HOME/.pi/agent/extensions/pi-mesh.ts"
 test -e "$d/mesh/inbox/keep"
-test -e "$d/extensions/other.ts"
+test -e "$HOME/.pi/agent/extensions/other.ts"
 echo 'Package tests passed.'
