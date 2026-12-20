@@ -1,0 +1,8 @@
+*.tar.gz
+.DS_Store
+mesh/agents/
+mesh/inbox/
+mesh/sock/
+mesh/state/
+mesh/backups/
+mesh/installed.json

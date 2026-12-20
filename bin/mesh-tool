@@ -1,0 +1,33 @@
+#!/usr/bin/env node
+// mesh-tool: thin CLI over ~/.pi/agent/mesh/mesh.mjs for Rex actions and scripts.
+//   mesh-tool list                                      -> JSON array of live agents on every host
+//   mesh-tool hosts                                     -> hosts from Rex, with reachability
+//   mesh-tool spawn <host> <name> <cwd|-> <prompt...>   -> start a pi agent in a labeled Rex tab
+//   mesh-tool deliver <host/name> <text...>             -> message an agent (arrives as 📨)
+//   mesh-tool sync [--force]                            -> push mesh files to every Rex host
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const core = await import(join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "mesh", "mesh.mjs"));
+const [cmd, ...rest] = process.argv.slice(2);
+const out = (v) => process.stdout.write((typeof v === "string" ? v : JSON.stringify(v)) + "\n");
+try {
+	if (cmd === "list") out((await core.list()).agents);
+	else if (cmd === "hosts") out(await core.hosts({ fresh: true }));
+	else if (cmd === "spawn") {
+		const [host, name, cwd, ...words] = rest;
+		const prompt = words.join(" ");
+		out(await core.spawnAgent(host, name, cwd, prompt ? Buffer.from(prompt).toString("base64") : ""));
+	} else if (cmd === "deliver") {
+		const [target, ...words] = rest;
+		const msg = { from: { host: (await core.hosts()).self, name: "rex", id: "rex" }, text: words.join(" "), ts: Date.now() };
+		const result = await core.deliver(target, Buffer.from(JSON.stringify(msg)).toString("base64"));
+		out(result);
+		if (!result.ok) process.exitCode=1;
+	} else if (cmd === "sync") {
+		const result = await core.sync({force: rest.includes("--force"), targets:rest.filter(x=>x!=="--force")});
+		out(result);
+		if (result.report.some(x=>x.error)) process.exitCode=1;
+	} else if (cmd === "version") out(core.version());
+	else { console.error("usage: mesh-tool list | hosts | spawn <host> <name> <cwd|-> <prompt...> | deliver <host/name> <text...> | version | sync [host ...] [--force]"); process.exit(2); }
+} catch (e) { console.error(e.message); process.exit(1); }
