@@ -6,3 +6,5 @@ mesh/sock/
 mesh/state/
 mesh/backups/
 mesh/installed.json
+
+mesh/tailnet/

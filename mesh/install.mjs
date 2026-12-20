@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 // Shared allowlist for local installs, release archives and remote sync.
 export const FILES = [
-  'mesh/mesh.mjs', 'mesh/meshctl.mjs', 'mesh/rexec.lua', 'mesh/ipc.test.mjs',
+  'mesh/service.mjs', 'mesh/launchers.mjs', 'mesh/tailscale.mjs', 'mesh/harnesses.mjs', 'mesh/worker.mjs', 'mesh/codex.mjs', 'mesh/mesh.mjs', 'mesh/meshctl.mjs', 'mesh/rexec.lua', 'mesh/ipc.test.mjs',
   'mesh/install.mjs', 'bin/mesh-tool', 'extensions/pi-mesh.ts', 'mesh/VERSION'
 ];
 const src = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -32,7 +32,7 @@ function run(action,...opts) {
   if (!remove) {
     const [major,minor]=process.versions.node.split('.').map(Number);
     if (major<22 || major===22 && minor<13) throw Error('Node 22.13+ required');
-    for (const name of ['pi','rex']) execFileSync('sh',['-c','command -v '+name],{stdio:'ignore'});
+    execFileSync("sh", ["-c", "(command -v rex || command -v tmux) && (command -v pi || command -v codex)"], {stdio:"ignore"});
   }
   const old = existsSync(receipt) ? JSON.parse(readFileSync(receipt,'utf8')) : {};
   if (remove && !existsSync(receipt)) throw Error('No pi-mesh installation receipt; refusing to remove unmanaged files');
@@ -52,6 +52,8 @@ function run(action,...opts) {
   if (conflicts.length && !force) throw Error('Unmanaged or modified files: '+conflicts.join(', ')+'; inspect first, then --force to back up and replace');
   console.log((dry?'Would ':'')+action+' in '+dst+': '+(changed.join(', ')||'no file changes'));
   if (dry) return;
+  if (remove && existsSync(join(dst,'mesh/service.mjs')) && dst===join(homedir(),'.pi','agent'))
+    execFileSync(process.execPath,[join(dst,'bin/mesh-tool'),'service','remove']);
   const backup = join(dst,'mesh/backups',Date.now()+'-'+process.pid);
   for (const f of changed) {
     const path=join(dst,f);

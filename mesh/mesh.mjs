@@ -12,6 +12,8 @@
 //   mesh.mjs spawn <host> <name> <cwd|-> <b64 prompt> -> {window_id, session_id, ...}
 //   mesh.mjs sync [host...] [--force]      -> install on specified hosts (default: all peers)
 //   mesh.mjs version                       -> this host's mesh VERSION
+import * as tail from "./tailscale.mjs";
+import { launchCommand, normalizeAgent } from "./harnesses.mjs";
 import { FILES } from "./install.mjs";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -23,7 +25,7 @@ const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "age
 const MESH = join(AGENT_DIR, "mesh");
 const STATE = join(MESH, "state");
 const HERE = dirname(fileURLToPath(import.meta.url));
-const REMOTE_PATH = "$HOME/.local/share/pi-node/current/bin:$HOME/.pi/agent/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:$PATH";
+const REMOTE_PATH = "$HOME/.local/share/pi-node/current/bin:$HOME/.pi/agent/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:$HOME/.local/bin:$PATH";
 const HOSTS_TTL_MS = 60_000;
 
 // ---------- helpers ----------
@@ -36,7 +38,21 @@ export function rexBin() {
 const run = (file, args, timeout = 30_000) => new Promise((res, rej) =>
 	execFile(file, args, { timeout, maxBuffer: 50 << 20 }, (e, so, se) =>
 		e ? rej(new Error(((se || "").toString().trim() || e.message).split("\n").slice(0, 3).join(" ").slice(0, 400))) : res(so.toString())));
-const rex = (args, timeout) => run(rexBin(), args, timeout);
+// Optional mesh-only routes for machines with different Rex server directories.
+const configPath = join(AGENT_DIR, "mesh.json");
+const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : {};
+export const transport = process.env.MESH_TRANSPORT || config.transport || "rex";
+if (!["rex","tailscale"].includes(transport)) throw Error("Unknown mesh transport");
+export const tailIdentity = () => tail.identity(config.self);
+export async function serve() {
+	const {dispatch} = await import("./meshctl.mjs");
+	return tail.serve(tail.settings(config.self),dispatch);
+}
+const routes = new Map(Object.entries(config.routes ?? {}));
+const rex = (args, timeout) => {
+	if (args[0] === "-S" && routes.has(args[1])) args = ["-S", routes.get(args[1]), ...args.slice(2)];
+	return run(rexBin(), args, timeout);
+};
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const readJSON = (p, d) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return d; } };
 const writeJSON = (p, v) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(v)); };
@@ -50,11 +66,25 @@ async function hostId(label) {
 }
 
 /** Hosts from Rex, which one is this machine, and which are reachable. Cached for HOSTS_TTL_MS. */
-export async function hosts({ fresh = false } = {}) {
+export async function hosts({ fresh = false, via = transport } = {}) {
+	if (via === "rex") return rexHosts({fresh});
+	const cfg = tail.settings(config.self);
+	const hosts = await Promise.all([...cfg.peers.keys()].map(async label=>{
+		const self = label === cfg.self;
+		try {
+			if (!self && fresh) await tail.request(cfg,label,"ping");
+			return {label,self,ok:true};
+		} catch (error) { return {label,self,ok:false,error:error.message}; }
+	}));
+	return {self:cfg.self,hosts,transport:via};
+}
+
+async function rexHosts({fresh=false}={}) {
 	const cachePath = join(STATE, "hosts.json");
 	const cached = readJSON(cachePath, null);
 	if (!fresh && cached && Date.now() - cached.at < HOSTS_TTL_MS) return cached;
-	const listed = JSON.parse(await rex(["api", "call", "hosts.list"], 10_000)).hosts ?? [];
+	const listed = routes.size ? Array.from(routes, ([label, url]) => ({label, endpoints:[url]}))
+		: JSON.parse(await rex(["api", "call", "hosts.list"], 10_000)).hosts ?? [];
 	// Prefer tailnet (https) entries over ssh ones when two entries lead to the same machine.
 	listed.sort((a, b) => Number(!(a.endpoints || []).some((e) => e.startsWith("https"))) - Number(!(b.endpoints || []).some((e) => e.startsWith("https"))));
 	const labels = listed.map((h) => h.label);
@@ -72,7 +102,7 @@ export async function hosts({ fresh = false } = {}) {
 		if (seenIds.has(r.id)) { results.splice(i--, 1); continue; }
 		seenIds.add(r.id);
 	}
-	let self = results.find((h) => h.self)?.label;
+	let self = (routes.has(config.self) && config.self) || results.find((h) => h.self)?.label;
 	// Fallbacks when this machine can't reach itself over the tailnet: last known label, then mesh.json.
 	if (!self) self = cached?.self || readJSON(join(AGENT_DIR, "mesh.json"), {}).self || "local";
 	for (const h of results) if (h.label === self) { h.self = true; h.ok = true; delete h.error; }
@@ -100,9 +130,16 @@ export async function remoteSh(host, script, timeout = 30) {
 	return Buffer.from(JSON.parse(out), "base64").toString("utf8");
 }
 
-async function meshctl(host, args, self) {
+async function meshctl(host, args, self, via = transport) {
 	if (host === self) return meshctlLocal(args);
-	return remoteSh(host, `node "$HOME/.pi/agent/mesh/meshctl.mjs" ${args.map(shq).join(" ")} --b64`);
+	if (via === "tailscale") {
+		const [op,...rest] = args;
+		const value = await tail.request(tail.settings(config.self),host,op,rest);
+		return typeof value === "string" ? value : JSON.stringify(value);
+	}
+	const text = await remoteSh(host, `node "$HOME/.pi/agent/mesh/meshctl.mjs" ${args.map(shq).join(" ")} --b64`);
+	if (text.startsWith('{"meshError":')) throw Error(JSON.parse(text).meshError);
+	return text;
 }
 
 function splitTarget(target, labels) {
@@ -116,7 +153,7 @@ export async function list() {
 	const offline = [];
 	const lists = await Promise.all(h.hosts.map(async ({ label, ok, error }) => {
 		if (!ok) { offline.push({ host: label, error }); return []; }
-		try { return JSON.parse(await meshctl(label, ["list"], h.self)).map((a) => ({ ...a, host: label })); }
+		try { return JSON.parse(await meshctl(label, ["list"], h.self)).map((a) => ({ ...normalizeAgent(a), host: label })); }
 		catch (e) { offline.push({ host: label, error: String(e.message).slice(0, 200) }); return []; }
 	}));
 	return { self: h.self, agents: lists.flat(), offline };
@@ -146,29 +183,16 @@ export async function read(target, n) {
 	return meshctl(host, ["read", name, String(n || 20)], self);
 }
 
-export async function spawnAgent(host, name, cwd, promptB64) {
-	const h = await hosts();
-	if (!h.hosts.some((x) => x.label === host)) throw new Error(`unknown host ${host}; Rex knows: ${h.hosts.map((x) => x.label).join(", ")}`);
-	const dir = !cwd || cwd === "-" ? '"$HOME"' : cwd.startsWith("~/") ? `"$HOME"/${shq(cwd.slice(2))}` : cwd === "~" ? '"$HOME"' : shq(cwd);
-	const start = promptB64 ? `exec pi "$(printf %s ${promptB64} | base64 -d)"` : "exec pi";
-	const sh = `export PATH=${REMOTE_PATH}; export PI_MESH_NAME=${shq(name)}; cd ${dir} && ${start}`;
-	const ss = JSON.parse(await rex(["-S", host, "session", "ls", "--json"])).sessions ?? [];
-	let res;
-	if (!ss.some((s) => s.label === "pi-agents")) {
-		// First agent on this host: it becomes the session's first tab (no placeholder window).
-		await rex(["-S", host, "new", "pi-agents", "--keep-open", "--", "sh", "-c", sh]);
-		const wins = JSON.parse(await rex(["-S", host, "window", "ls", "-s", "pi-agents", "--json"])).windows ?? [];
-		res = { window_id: wins[0]?.window_id };
-	} else {
-		res = JSON.parse(await rex(["-S", host, "run", "-s", "pi-agents", "--focus=false", "--keep-open", "--json",
-			"--label", name, "--shell=none", "--", "sh", "-c", sh]));
-	}
-	const ss2 = JSON.parse(await rex(["-S", host, "session", "ls", "--json"])).sessions ?? [];
-	res.session_id = ss2.find((s) => s.label === "pi-agents")?.session_id;
-	if (res.window_id) await rex(["-S", host, "window", "rename", "-s", "pi-agents", res.window_id, name]).catch(() => {});
-	return res;
+export async function spawnAgent(host,name,cwd,promptB64,harness="pi",launcher=config.launcher || "rex",via=transport) {
+	launchCommand(harness,name,promptB64);
+	if (!["tmux","rex"].includes(launcher)) throw Error("Unknown launcher");
+	if (!["rex","tailscale"].includes(via)) throw Error("Unknown transport");
+	const h = await hosts({via});
+	if (!h.hosts.some(a=>a.label===host)) throw Error("Unknown mesh host: "+host);
+	const spec = {name,cwd,prompt:promptB64,harness,launcher,transport:via};
+	const payload = Buffer.from(JSON.stringify(spec)).toString("base64");
+	return JSON.parse(await meshctl(host,["spawn",payload],h.self,via));
 }
-
 
 // ---------- discovery: find my Rex servers on the tailnet and put them in every host list ----------
 function tailscaleBin() {
@@ -212,7 +236,7 @@ export async function discover() {
 		mine = await hostList();
 	}
 	// Mirror: every reachable host gets every host this machine knows (same IDs, so re-sending is a no-op).
-	const h = await hosts({ fresh: true });
+	const h = await rexHosts({ fresh: true });
 	for (const { label, ok, self } of h.hosts) {
 		if (self || !ok) continue;
 		let theirs;
@@ -230,7 +254,7 @@ export async function discover() {
 
 // Explicit pushes only. Listing agents never installs software or changes Rex's host list.
 export async function sync({ force = false, targets = [] } = {}) {
-	const h = await hosts({ fresh: true });
+	const h = await rexHosts({ fresh: true });
 	for (const target of targets) {
 		if (!h.hosts.some(x => !x.self && x.label === target)) throw Error("Unknown remote Rex host: " + target);
 	}
@@ -268,7 +292,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 		else if (cmd === "list") out(await list());
 		else if (cmd === "deliver") out(await deliver(a[0], a[1]));
 		else if (cmd === "read") out(await read(a[0], a[1]));
-		else if (cmd === "spawn") out(await spawnAgent(a[0], a[1], a[2], a[3]));
+		else if (cmd === "spawn") out(await spawnAgent(a[0], a[1], a[2], a[3], a[4], a[5], a[6]));
 		else if (cmd === "sync") {
 			const result = await sync({ force:a.includes("--force"), targets:a.filter(x=>x!=="--force") });
 			out(result);

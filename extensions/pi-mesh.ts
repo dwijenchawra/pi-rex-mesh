@@ -1,5 +1,5 @@
 /**
- * pi-mesh: every pi on every Rex host can see the others, read their transcripts, message them,
+ * pi-mesh: every pi on every host can see the others, read their transcripts, message them,
  * and start new pis. Thin by design: the tools call ~/.pi/agent/mesh/mesh.mjs fresh on every use,
  * so mesh logic updates without a reload. This file only keeps the registry entry, inbox, name,
  * and dashboard. When this file itself changes (mesh sync pushes it), the agent reloads itself
@@ -34,7 +34,7 @@ const CORE = join(MESH, "mesh.mjs");
 const SELF_FILE = join(AGENT_DIR, "extensions", "pi-mesh.ts");
 
 type Agent = {
-	id: string; name: string; host: string; cwd: string; pid: number; sessionFile?: string;
+	launcher?: string; transport?: string; harness?: string; id: string; name: string; host: string; cwd: string; pid: number; sessionFile?: string;
 	status: "idle" | "busy"; task?: string; lastReply?: string; model?: string; updatedAt: number; startedAt: number;
 	instance: string; sock?: string;
 	rex?: { session: string; window: string; block: string; tab?: string };
@@ -66,7 +66,11 @@ function run(file: string, args: string[], timeout = 30_000): Promise<string> {
 const core = async (args: string[], timeout = 60_000) => (await run(process.execPath, [CORE, ...args], timeout)).trimEnd();
 const short = (s = "", n = 140) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
 const fileHash = (p: string) => { try { return createHash("sha1").update(readFileSync(p)).digest("hex"); } catch { return ""; } };
+const configured = () => {
+	try { return JSON.parse(readFileSync(join(AGENT_DIR, "mesh.json"), "utf8")); } catch { return {}; }
+};
 const selfHost = (): string => {
+	if ((process.env.MESH_TRANSPORT || configured().transport) === "tailscale") return configured().self || "local";
 	try { return JSON.parse(readFileSync(join(STATE, "hosts.json"), "utf8")).self || "local"; } catch {}
 	try { return JSON.parse(readFileSync(join(AGENT_DIR, "mesh.json"), "utf8")).self || "local"; } catch { return "local"; }
 };
@@ -263,7 +267,7 @@ export default function (pi: ExtensionAPI) {
 			let msg: any;
 			try { msg = JSON.parse(readFileSync(p, "utf8")); } catch { continue; }
 			const from = msg.from ? fullName(msg.from) : "unknown";
-			const text = `📨 Message from ${from}:\n\n${msg.text}\n\n(To reply, call send_message with to="${from}".)`;
+			const text = msg.from?.id === "rex" ? `CLI notice (one-way) from ${from}:\n\n${msg.text}` : `📨 Message from ${from}:\n\n${msg.text}\n\n(To reply, call send_message with to="${from}".)`;
 			pending.set(p, { text, since: Date.now() });
 			try {
 				pi.sendUserMessage(text, { deliverAs: "steer" });
@@ -288,7 +292,7 @@ export default function (pi: ExtensionAPI) {
 			try { const a = JSON.parse(readFileSync(join(AGENTS, f), "utf8")); return a.name === prevState.name && a.id !== id; } catch { return false; }
 		});
 		const name = process.env.PI_MESH_NAME || ctx.sessionManager.getSessionName() || (prevFree ? prevState.name : autoName(ctx.cwd));
-		me = { id, instance: randomUUID().replaceAll("-", ""), name, host: selfHost(), cwd: ctx.cwd, pid: process.pid, sessionFile: ctx.sessionManager.getSessionFile(),
+		me = { harness: "pi", launcher: process.env.MESH_LAUNCHER || (process.env.TMUX ? "tmux" : process.env.REX_BLOCK ? "rex" : "manual"), transport: process.env.MESH_TRANSPORT || configured().transport || "rex", id, instance: randomUUID().replaceAll("-", ""), name, host: selfHost(), cwd: ctx.cwd, pid: process.pid, sessionFile: ctx.sessionManager.getSessionFile(),
 			status: "idle", model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, startedAt: Date.now(), updatedAt: Date.now() };
 		me.task = prevState.task; me.lastReply = prevState.lastReply;
 		if (process.env.PI_MESH_NAME) pi.setSessionName(name);
@@ -362,14 +366,14 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "list_agents",
 		label: "List agents",
-		description: "List every pi agent on every Rex host in the mesh, with its name, host, status (idle/busy), task, and latest reply. Also reports hosts that are unreachable. Use it to find which agent to talk to.",
-		promptSnippet: "List all pi agents on all hosts (name, status, task)",
+		description: "List every mesh agent on every host in the mesh, with its name, host, status (idle/busy), task, and latest reply. Also reports hosts that are unreachable. Use it to find which agent to talk to.",
+		promptSnippet: "List all mesh agents on all hosts (name, status, task)",
 		parameters: Type.Object({}),
 		async execute() {
 			const { self, agents, offline } = JSON.parse(await core(["list"]));
 			const lines = (agents as Agent[]).map((a) => {
 				const you = me && a.id === me.id ? " (you)" : "";
-				return `- ${fullName(a)}${you} [${a.status}] cwd=${a.cwd}${a.task ? `\n    task: ${a.task}` : ""}${a.lastReply ? `\n    last reply: ${a.lastReply}` : ""}`;
+				return `- ${fullName(a)}${you} [${a.harness ?? "pi"}, ${a.launcher ?? "manual"}, ${a.transport ?? "rex"}, ${a.status}] cwd=${a.cwd}${a.task ? `\n    task: ${a.task}` : ""}${a.lastReply ? `\n    last reply: ${a.lastReply}` : ""}`;
 			});
 			const off = (offline as any[]).map((o) => `- ${o.host}: UNREACHABLE (${short(o.error || "", 160)})`);
 			const text = `${agents.length} agents (you are on ${self}):\n${lines.join("\n")}${off.length ? `\nUnreachable hosts:\n${off.join("\n")}` : ""}`;
@@ -380,8 +384,8 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "send_message",
 		label: "Send message",
-		description: "Send a message to another pi agent by name (e.g. \"worker/build\" or just \"build\"). It arrives in that agent's conversation and wakes it if idle. Replies arrive in your conversation as 📨 messages — end your turn to wait for one.",
-		promptSnippet: "Message another pi agent (any host); replies arrive as 📨 messages",
+		description: "Send a message to another mesh agent by name (e.g. \"worker/build\" or just \"build\"). It arrives in that agent's conversation and wakes it if idle. Replies arrive in your conversation as 📨 messages — end your turn to wait for one.",
+		promptSnippet: "Message another mesh agent (any host); replies arrive as 📨 messages",
 		promptGuidelines: [
 			"Find agents with list_agents before messaging. Names are host/label.",
 			"After sending a question, end your turn; the reply arrives automatically as a 📨 message.",
@@ -421,15 +425,18 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "spawn_agent",
 		label: "Spawn agent",
-		description: "Start a new pi agent on any Rex host in a labeled Rex tab, with an initial task. It joins the mesh immediately under the given name; message it with send_message.",
+		description: "Start a new Pi or Codex agent on a mesh host in Rex or tmux, with an initial task. It joins the mesh immediately under the given name; message it with send_message.",
 		parameters: Type.Object({
-			host: Type.String({ description: "A Rex host label (see list_agents)" }),
+			transport: Type.Optional(Type.Union([Type.Literal("rex"), Type.Literal("tailscale")], {description: "Transport for launch and the new peer. Defaults to the current transport."})),
+			launcher: Type.Optional(Type.Union([Type.Literal("rex"), Type.Literal("tmux")])),
+			harness: Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("codex")], { description: "Runtime, defaults to pi" })),
+			host: Type.String({ description: "A mesh host label (see list_agents)" }),
 			name: Type.String({ description: "Short unique label, e.g. gpu-monitor" }),
 			prompt: Type.String({ description: "Initial task for the new agent" }),
 			cwd: Type.Optional(Type.String({ description: "Working directory on that host (default: home)" })),
 		}),
 		async execute(_id, params) {
-			await core(["spawn", params.host, params.name, params.cwd || "-", Buffer.from(params.prompt).toString("base64")], 90_000);
+			await core(["spawn", params.host, params.name, params.cwd || "-", Buffer.from(params.prompt).toString("base64"), params.harness || "pi", params.launcher || configured().launcher || "rex", params.transport || process.env.MESH_TRANSPORT || configured().transport || "rex"], 90_000);
 			return { content: [{ type: "text", text: `Started ${params.host}/${params.name}. It will appear in list_agents within a few seconds.` }], details: {} };
 		},
 	});

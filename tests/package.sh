@@ -32,6 +32,7 @@ test ! -e "$d"
 test "$("$d/bin/mesh-tool" version)" = "$(cat mesh/VERSION)"
 "$d/bin/mesh-tool" sync worker
 cmp "$PEER/.pi/agent/extensions/pi-mesh.ts" extensions/pi-mesh.ts
+for f in harnesses worker codex launchers service tailscale; do cmp "$PEER/.pi/agent/mesh/$f.mjs" "mesh/$f.mjs"; done
 test -x "$PEER/.pi/agent/bin/mesh-tool"
 "$d/bin/mesh-tool" sync worker | grep 'Already at'
 if "$d/bin/mesh-tool" sync missing; then exit 1; fi

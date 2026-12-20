@@ -10,6 +10,7 @@
 // pi-mesh.ts) still use the old rule: registry file rewritten in the last 30s.
 // Delivery: write the letter into inbox/<id>/ (durable), then knock on the socket (instant wake-up).
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, renameSync, unlinkSync, realpathSync } from "node:fs";
+import { transcriptItem } from './harnesses.mjs';
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -83,16 +84,6 @@ export async function deliver(target, msg) {
 	return { ok: true, id: a.id, name: a.name, host: a.host, rang };
 }
 
-function textOf(content) {
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content.map((p) => {
-		if (p.type === "text") return p.text;
-		if (p.type === "toolCall") return `→ ${p.name}(${JSON.stringify(p.arguments ?? {}).slice(0, 160)})`;
-		return "";
-	}).filter(Boolean).join("\n");
-}
-
 export async function readAgent(target, n) {
 	const a = await find(target);
 	if (!a) return `no live agent "${target}" on this host`;
@@ -101,16 +92,35 @@ export async function readAgent(target, n) {
 	for (const line of readFileSync(a.sessionFile, "utf8").split("\n")) {
 		if (!line.trim()) continue;
 		let e; try { e = JSON.parse(line); } catch { continue; }
-		const m = e.type === "message" ? e.message : null;
-		if (!m || !["user", "assistant", "toolResult"].includes(m.role)) continue;
-		let t = textOf(m.content).trim();
-		if (!t) continue;
-		if (m.role === "toolResult") t = `[${m.toolName ?? "tool"} result] ${t.slice(0, 300)}`;
-		else t = t.slice(0, 1500);
-		items.push(`${m.role === "assistant" ? "agent" : m.role}: ${t}`);
+		const text = transcriptItem(a.harness, e);
+		if (text) items.push(text);
 	}
 	const head = `${a.host}/${a.name} — ${a.status}${a.task ? ` — task: ${a.task}` : ""}`;
 	return [head, ...items.slice(-n)].join("\n\n");
+}
+
+const starting = new Set();
+export async function dispatch([cmd,...args], peer) {
+	if (cmd === "ping") return "ok";
+	if (cmd === "list") return listAgents();
+	if (cmd === "read") return readAgent(args[0], Math.max(1, Math.min(100, Number(args[1]) || 20)));
+	if (cmd === "deliver") {
+		const message = JSON.parse(Buffer.from(args[1], "base64").toString("utf8"));
+		if (typeof message.text !== "string") throw Error("Invalid message");
+		if (peer && message.from?.host !== peer) throw Error("Sender host mismatch");
+		return deliver(args[0], message);
+	}
+	if (cmd === "spawn") {
+		const {launch, normalizeLaunch} = await import("./launchers.mjs");
+		const spec = JSON.parse(Buffer.from(args[0],"base64").toString("utf8"));
+		const {name,transport} = normalizeLaunch(spec);
+		if (peer && transport !== "tailscale") throw Error("Unexpected transport");
+		if (starting.has(name) || await find(name)) throw Error(name+" is taken");
+		if (starting.has(name)) throw Error(name+" is starting");
+		starting.add(name);
+		try { return await launch(spec); } finally { starting.delete(name); }
+	}
+	throw Error("Unsupported mesh operation");
 }
 
 const isMain = () => { try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; } };
@@ -119,10 +129,11 @@ if (isMain()) {
 	const b64 = args.includes("--b64");
 	const [cmd, ...rest] = args.filter((x) => x !== "--b64");
 	let result;
-	if (cmd === "list") result = await listAgents();
-	else if (cmd === "deliver") result = await deliver(rest[0], JSON.parse(Buffer.from(rest[1], "base64").toString("utf8")));
-	else if (cmd === "read") result = await readAgent(rest[0], Number(rest[1] || 20));
-	else { console.error("usage: meshctl list|deliver|read"); process.exit(2); }
+	try { result = await dispatch([cmd,...rest]); }
+	catch (error) {
+		if (!b64) { console.error(error.message); process.exit(1); }
+		result = {meshError:error.message};
+	}
 	const text = typeof result === "string" ? result : JSON.stringify(result);
-	process.stdout.write(b64 ? `MESH>${Buffer.from(text).toString("base64")}<MESH\n` : text + "\n");
+	process.stdout.write(b64 ? `MESH>${Buffer.from(text).toString("base64")}<MESH` : text + "\n");
 }
