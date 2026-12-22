@@ -8,6 +8,7 @@ import { launchCommand, normalizeAgent, transcriptItem } from "../mesh/harnesses
 const root = mkdtempSync(join("/tmp", "mesh-test-"));
 process.env.PI_CODING_AGENT_DIR = root;
 mkdirSync(join(root, "mesh"));
+const { knock } = await import("../mesh/core/registry.mjs");
 const { startWorker } = await import("../mesh/worker.mjs");
 const { listAgents, deliver, readAgent } = await import("../mesh/meshctl.mjs");
 const { spawnAgent } = await import("../mesh/mesh.mjs");
@@ -79,6 +80,8 @@ test("worker accepts one turn at a time and leaves unaccepted input on disk", as
   jobs[1].reject(Error("unavailable"));
   await until(() => worker.me.status === "idle");
   assert.equal(letters().length, 1);
+  assert.equal(await knock(worker.me.sock, "knock"), "ok");
+  assert.equal(jobs.length, 2);
   await ctx.call("mesh_rename_self", { name: "beta" });
   const history = await readAgent("beta", 10);
   assert.match(history, /agent: reply/);

@@ -163,10 +163,19 @@ export async function startWorker({ harness, name, host, createDriver, prompt, l
         throw Error("Unknown mesh tool");
     }
   }
+  // A socket knock and delayed filesystem events may describe the same delivery.
+  // Retry a rejected turn only when the queue changes or the operator submits input.
+  const letters = () =>
+    readdirSync(inbox)
+      .filter((f) => !f.startsWith(".") && f.endsWith(".json"))
+      .sort();
+  let rejected;
   function next() {
     if (input.length) return { text: input.shift() };
-    for (const file of readdirSync(inbox).sort()) {
-      if (file.startsWith(".") || !file.endsWith(".json")) continue;
+    const queue = letters();
+    if (rejected && rejected === JSON.stringify(queue)) return;
+    rejected = undefined;
+    for (const file of queue) {
       const path = join(inbox, file);
       try {
         const { from, text } = JSON.parse(readFileSync(path, "utf8"));
@@ -203,7 +212,10 @@ export async function startWorker({ harness, name, host, createDriver, prompt, l
           if (!accepted) throw Error("Turn was not accepted");
         } catch (error) {
           record("error", error.message);
-          if (!accepted && job.path) break;
+          if (!accepted && job.path) {
+            rejected = JSON.stringify(letters());
+            break;
+          }
         }
       }
     } finally {
@@ -269,6 +281,7 @@ export async function startWorker({ harness, name, host, createDriver, prompt, l
       close,
       submit(text) {
         if (!closed && text.trim()) {
+          rejected = undefined;
           input.push(text);
           wake();
         }

@@ -32,7 +32,7 @@ Install Pi (tested with 1.10.0), Node.js 22.19+, npm, Git with SSH signature sup
 **Trust boundary** — Only enroll computers you trust with shell access. A peer may inspect recent conversations, wake agents or launch processes in arbitrary working directories. Sending instructions to an agent can trigger its tools. Limit access with tailnet policy and mesh permissions.
 
 ```sh
-pi install git:github.com/dwijenchawra/pi-rex-mesh@v0.25.0
+pi install git:github.com/dwijenchawra/pi-rex-mesh@v0.25.1
 node "$HOME/.pi/agent/git/github.com/dwijenchawra/pi-rex-mesh/bin/mesh-tool" setup worker
 export PATH="$HOME/.local/bin:$PATH"
 mesh-tool status
@@ -114,7 +114,7 @@ Only explicitly launched Codex workers join. Each runs its own local `codex app-
 
 The default Codex sandbox is read-only. A host owner can set `"codexSandbox": "workspace-write"` in that host's `~/.rex-mesh/mesh.json` to enable workspace edits for new workers. The adapter refuses interactive approval requests. Mesh tools still have access to trusted peers, including cross-host spawning. Treat every sender as trusted. Never use this mesh as a security boundary.
 
-A Codex worker serializes messages behind the current turn. The adapter removes an inbox file after Codex accepts a turn. Unaccepted input stays on disk until another wake or explicit recovery. A stopped worker leaves its thread and normalized history on disk. A replacement gets a fresh ID. To replay unaccepted messages, run `mesh-tool pending` on the original computer, start a replacement with the same name, harness and working directory, then run `mesh-tool recover OLD_ID NAME` there. Recovery does not resume a Codex thread. `mesh-tool read` exposes user and assistant text, tool names and errors from that worker, excluding internal reasoning. Agent names must be unique on a host. Use the full `host/name` when multiple hosts have the same name.
+A Codex worker serializes messages behind the current turn. The adapter removes an inbox file after Codex accepts a turn. Unaccepted input stays on disk until another delivery, operator input or explicit recovery. A stopped worker leaves its thread and normalized history on disk. A replacement gets a fresh ID. To replay unaccepted messages, run `mesh-tool pending` on the original computer, start a replacement with the same name, harness and working directory, then run `mesh-tool recover OLD_ID NAME` there. Recovery does not resume a Codex thread. `mesh-tool read` exposes user and assistant text, tool names and errors from that worker, excluding internal reasoning. Agent names must be unique on a host. Use the full `host/name` when multiple hosts have the same name.
 
 If Rex address books differ, put a `routes` object mapping mesh labels to existing Rex endpoints and a `self` label in each machine's `~/.rex-mesh/mesh.json`. Routes override host discovery. This file stays local and is never synced. Run `mesh-tool hosts` to refresh the cache.
 
@@ -131,7 +131,7 @@ Run `/mesh status`, `/mesh update`, `/mesh update all --dry-run`, `/mesh update 
 
 ```sh
 mesh-tool update --dry-run
-mesh-tool update --version 0.25.0
+mesh-tool update --version 0.25.1
 mesh-tool --transport rex update --all --dry-run
 mesh-tool --transport tailscale update --all
 mesh-tool rollback worker

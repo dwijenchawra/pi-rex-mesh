@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.1
+
+- Ignore duplicate wakeups after a Codex worker rejects a turn. Keep the message queued for the next delivery, operator input or recovery.
+
 ## 0.25.0
 
 - Install the Pi extension and mesh CLI from one Git package. Migrate stock v24 files with a checksum check and keep host data in place.
