@@ -1,12 +1,10 @@
 #!/usr/bin/env node
-// mesh-tool: thin CLI over ~/.rex-mesh/mesh/mesh.mjs for Rex actions and scripts.
+// mesh-tool: thin CLI over the installed Pi package for Rex actions and scripts.
 //   mesh-tool list                                      -> JSON array of live agents on every host
 //   mesh-tool hosts                                     -> configured hosts and reachability
 //   mesh-tool spawn [--launcher rex|tmux] [--harness pi|codex] <host> <name> <cwd|-> <prompt...>   -> launch a mesh peer
 //   mesh-tool deliver [--id ID] <host/name> <text...>             -> message an agent (arrives as 📨)
-//   mesh-tool sync [--force]                            -> push mesh files to every Rex host
-import { homedir } from "node:os";
-import { join } from "node:path";
+//   mesh-tool update --all                              -> install a signed release sequentially
 
 try {
   const argv = process.argv.slice(2);
@@ -19,14 +17,24 @@ try {
   const transport = option(argv, "--transport");
   if (transport) process.env.MESH_TRANSPORT = transport;
   const [cmd, ...rest] = argv;
-  const core = await import(
-    join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".rex-mesh"), "mesh", "mesh.mjs")
-  );
+  const core = await import("../mesh/mesh.mjs");
   const out = (v) => process.stdout.write((typeof v === "string" ? v : JSON.stringify(v)) + "\n");
-  if (cmd === "init") {
-    const { configPath } = await import("../mesh/core/paths.mjs");
+  if (["setup", "uninstall", "status"].includes(cmd)) {
+    const { manage } = await import("../mesh/setup.mjs");
+    out(await manage(cmd, rest));
+  } else if (["update", "rollback"].includes(cmd)) {
+    const { fleet } = await import("../mesh/fleet.mjs");
+    const report = await fleet(cmd, rest);
+    out(report);
+    if (report.error) process.exitCode = 1;
+  } else if (cmd === "supervise") {
+    const { supervise } = await import("../mesh/service/supervisor.mjs");
+    await supervise();
+  } else if (cmd === "init") {
+    const { home, configPath } = await import("../mesh/core/paths.mjs");
     const { validName } = await import("../mesh/harnesses.mjs");
-    const { writeFileSync } = await import("node:fs");
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(home, { recursive: true, mode: 0o700 });
     writeFileSync(
       configPath,
       JSON.stringify({ self: validName(rest[0]), transport: "tailscale", launcher: "tmux" }, null, 2) + "\n",
@@ -34,9 +42,7 @@ try {
     );
     out(configPath);
   } else if (cmd === "service") {
-    const { service } = await import(
-      join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".rex-mesh"), "mesh", "service.mjs")
-    );
+    const { service } = await import("../mesh/service.mjs");
     out((await service(rest[0])) || "ok");
   } else if (cmd === "serve") await core.serve();
   else if (cmd === "identity") out(await core.tailIdentity());
@@ -74,9 +80,7 @@ try {
     );
   } else if (cmd === "read") out(await core.read(rest[0], Number(rest[1] || 20)));
   else if (cmd === "codex") {
-    const { main } = await import(
-      join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".rex-mesh"), "mesh", "codex.mjs")
-    );
+    const { main } = await import("../mesh/codex.mjs");
     await main(rest[0], rest.slice(1).join(" "));
   } else if (cmd === "deliver") {
     const messageId = option(rest, "--id");
@@ -90,17 +94,10 @@ try {
     const result = await core.deliver(target, Buffer.from(JSON.stringify(msg)).toString("base64"));
     out(result);
     if (!result.ok) process.exitCode = 1;
-  } else if (cmd === "sync") {
-    const result = await core.sync({
-      force: rest.includes("--force"),
-      targets: rest.filter((x) => x !== "--force"),
-    });
-    out(result);
-    if (result.report.some((x) => x.error)) process.exitCode = 1;
   } else if (cmd === "version") out(core.version());
   else {
     console.error(
-      "usage: mesh-tool [--transport rex|tailscale] init LABEL | service install|restart|status|remove | identity | discover | approve ID PIN | doctor | pending | recover ID NAME | serve | list | read <target> [n] | codex NAME [prompt] | hosts | spawn [--launcher rex|tmux] [--harness pi|codex] <host> <name> <cwd|-> <prompt...> | deliver [--id ID] <host/name> <text...> | version | sync [host ...] [--force]",
+      "usage: mesh-tool [--transport rex|tailscale] init LABEL | service install|restart|status|remove | identity | discover | approve ID PIN | doctor | pending | recover ID NAME | serve | list | read <target> [n] | codex NAME [prompt] | hosts | spawn [--launcher rex|tmux] [--harness pi|codex] <host> <name> <cwd|-> <prompt...> | deliver [--id ID] <host/name> <text...> | version | setup [LABEL] [--rex-only] | status | uninstall | update [--all|HOST] [--version X.Y.Z] [--dry-run] | rollback [--all|HOST] [--dry-run]",
     );
     process.exit(2);
   }

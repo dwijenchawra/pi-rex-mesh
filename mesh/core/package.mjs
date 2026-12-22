@@ -1,0 +1,10 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { home } from "./paths.mjs";
+export const packageRoot = fileURLToPath(new URL("../../", import.meta.url)).slice(0, -1);
+export const source = "git:github.com/dwijenchawra/pi-rex-mesh";
+export const url = "https://github.com/dwijenchawra/pi-rex-mesh.git";
+export const cli = join(packageRoot, "bin/mesh-tool");
+export const control = join(home, "control.sock");
+export const version = () => JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")).version;

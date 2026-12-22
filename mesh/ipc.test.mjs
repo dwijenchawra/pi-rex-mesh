@@ -27,7 +27,15 @@ const source = readFileSync(new URL("../extensions/pi-mesh.ts", import.meta.url)
     'const execFile = (...args) => args.at(-1)(null, "");',
   );
 const { default: extension } = await import(
-  "data:text/javascript;base64," + Buffer.from(stripTypeScriptTypes(source)).toString("base64")
+  "data:text/javascript;base64," +
+    Buffer.from(
+      stripTypeScriptTypes(
+        source.replace(
+          "import.meta.url",
+          JSON.stringify(new URL("../extensions/pi-mesh.ts", import.meta.url).href),
+        ),
+      ),
+    ).toString("base64")
 );
 const reg = root + "/mesh/agents/",
   inbox = root + "/mesh/inbox/test/";
@@ -56,6 +64,7 @@ async function start() {
   extension({
     on: (k, v) => (hooks[k] = v),
     registerTool: () => {},
+    registerCommand: () => {},
     sendUserMessage: (text) => messages.push(text),
   });
   await hooks.session_start({}, ctx);
@@ -140,9 +149,4 @@ test("mesh integration", async (t) => {
     );
     assert.equal((await listAgents())[0].name, "old");
   });
-});
-
-test("sync only publishes VERSION after all files", async () => {
-  const { FILES } = await import("./install.mjs");
-  assert.equal(FILES.at(-1), "mesh/VERSION");
 });

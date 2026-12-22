@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.0
+
+- Install the Pi extension and mesh CLI from one Git package. Migrate stock v24 files with a checksum check and keep host data in place.
+- Preflight signed releases over Rex or Tailscale, update peers sequentially and restore the prior pin on a failed local check. Tailscale update requests require separate permission.
+- Hand off direct connections through a supervised listener. Use the Pi command or reload Pi explicitly after external updates.
+
 ## 24
 
 - Force CLI mode for the macOS Tailscale subscription under launchd. Apply list permissions to dashboard change signals.

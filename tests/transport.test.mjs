@@ -104,7 +104,7 @@ test("TLS transport pins host identity before dispatch", async (t) => {
   assert.equal(calls, 1);
 });
 
-test("installer and local tmux run with no Rex in PATH", (t) => {
+test("local tmux run with no Rex in PATH", (t) => {
   const root = mkdtempSync("/tmp/mesh-local-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, ".local/bin");
@@ -117,7 +117,7 @@ test("installer and local tmux run with no Rex in PATH", (t) => {
       { mode: 0o700 },
     );
   }
-  execFileSync(process.execPath, ["mesh/install.mjs", "install"], { env });
+
   const run = execFileSync(
     process.execPath,
     [

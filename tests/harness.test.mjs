@@ -32,7 +32,7 @@ test("legacy registration and separate transcript formats", () => {
 
 test("launcher selects only supported commands before contacting Rex", async () => {
   assert.match(launchCommand("pi", "a", ""), /exec pi$/);
-  assert.match(launchCommand("codex", "c", ""), /codex\.mjs" c$/);
+  assert.match(launchCommand("codex", "c", ""), /mesh-tool" codex c$/);
   assert.throws(() => launchCommand("pi", "a", "bad;arg"));
   assert.throws(() => launchCommand("codex", "../path", ""));
   await assert.rejects(spawnAgent("host", "name", "-", "", "constructor"), /Unknown harness/);

@@ -1,0 +1,13 @@
+{
+  "name": "pi-rex-mesh",
+  "version": "0.25.0",
+  "private": true,
+  "description": "Peer-to-peer Pi and Codex agents over Rex or Tailscale",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./extensions/pi-mesh.ts"] },
+  "bin": { "mesh-tool": "./bin/mesh-tool" },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "typebox": "*" },
+  "engines": { "node": ">=22.19" },
+  "scripts": { "test": "node --test mesh/ipc.test.mjs tests/*.test.mjs && sh tests/package.sh" }
+}

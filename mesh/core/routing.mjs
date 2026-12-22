@@ -16,7 +16,7 @@ function adapter(via) {
 export function hosts({ fresh = false, via = transport } = {}) {
   return adapter(via).hosts({ fresh });
 }
-async function meshctl(host, args, self, via = transport) {
+export async function meshctl(host, args, self, via = transport) {
   const result = host === self ? await dispatch(args) : await adapter(via).request(host, args);
   return typeof result === "string" ? result : JSON.stringify(result);
 }

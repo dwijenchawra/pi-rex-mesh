@@ -61,7 +61,7 @@ export async function reserve(key, work, wait = 0) {
       if (e.code !== "EEXIST") throw e;
       const info = statSync(lock, { throwIfNoEntry: false });
       if (!info) continue;
-      if (Date.now() - info.mtimeMs > 120000) {
+      if (Date.now() - info.mtimeMs > (key === "release" ? 300000 : 120000)) {
         const stale = lock + ".expired-" + randomUUID();
         try {
           renameSync(lock, stale);

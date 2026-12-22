@@ -1,21 +1,6 @@
-/**
- * pi-mesh: every pi on every host can see the others, read their transcripts, message them,
- * and start new pis. Thin by design: the tools call ~/.rex-mesh/mesh/mesh.mjs fresh on every use,
- * so mesh logic updates without a reload. This file only keeps the registry entry, inbox, name,
- * and dashboard. When this file itself changes (mesh sync pushes it), the agent reloads itself
- * once it is idle with an empty input box.
- *
- * Hosts come from Rex or the enrolled Tailscale inventory.
- * State:  ~/.rex-mesh/mesh/agents/<instance>.json   registry, rewritten only when something changes
- *         ~/.rex-mesh/mesh/sock/<instance>.sock      unix socket: liveness (kernel closes it on death) + doorbell
- *         ~/.rex-mesh/mesh/inbox/<id>/*.json   incoming messages (durable letters)
- *         ~/.rex-mesh/mesh/state/              host cache, per-session task/lastReply, sync log
- *
- * Event-driven (v15): messages wake us through the socket knock and an fs.watch on the inbox (FSEvents/inotify);
- * self-reload through an fs.watch on this file; Rex tab name refreshes on each turn.
- */
+// Pi adapter for the installed mesh package. Reload explicitly after external upgrades.
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -29,7 +14,8 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { basename, join, dirname } from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -39,12 +25,10 @@ const AGENTS = join(MESH, "agents");
 const INBOX = join(MESH, "inbox");
 const STATE = join(MESH, "state");
 const SOCKS = join(MESH, "sock");
-const CORE = join(MESH, "mesh.mjs");
-const SELF_FILE = join(
-  process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"),
-  "extensions",
-  "pi-mesh.ts",
-);
+const SELF_FILE = fileURLToPath(import.meta.url);
+const PACKAGE = dirname(dirname(SELF_FILE));
+const CORE = join(PACKAGE, "mesh", "mesh.mjs");
+const CLI = join(PACKAGE, "bin", "mesh-tool");
 
 type Agent = {
   launcher?: string;
@@ -100,7 +84,7 @@ function run(file: string, args: string[], timeout = 30_000): Promise<string> {
   return new Promise((resolve, reject) =>
     execFile(file, args, { timeout, maxBuffer: 20 * 1024 * 1024 }, (err, stdout, stderr) =>
       err
-        ? reject(new Error((stderr || err.message).toString().trim().slice(0, 500)))
+        ? reject(new Error((stderr || stdout || err.message).toString().trim().slice(0, 500)))
         : resolve(stdout.toString()),
     ),
   );
@@ -110,13 +94,6 @@ const core = async (args: string[], timeout = 60_000) =>
 const short = (s = "", n = 140) => {
   const t = s.replace(/\s+/g, " ").trim();
   return t.length > n ? t.slice(0, n - 1) + "…" : t;
-};
-const fileHash = (p: string) => {
-  try {
-    return createHash("sha1").update(readFileSync(p)).digest("hex");
-  } catch {
-    return "";
-  }
 };
 const configured = () => {
   try {
@@ -139,13 +116,41 @@ const selfHost = (): string => {
 };
 
 export default function (pi: ExtensionAPI) {
+  pi.registerCommand("mesh", {
+    description:
+      "Manage mesh: setup [LABEL] [--rex-only], status, doctor, update [all], rollback [all], uninstall",
+    handler: async (args, ctx) => {
+      const [cmd = "status", ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
+      if (!["setup", "status", "doctor", "update", "rollback", "uninstall"].includes(cmd))
+        return ctx.ui.notify("Unknown mesh command", "error");
+      if (rest[0] === "all" && ["update", "rollback"].includes(cmd)) rest[0] = "--all";
+      if (
+        ["setup", "uninstall"].includes(cmd) ||
+        (["update", "rollback"].includes(cmd) && !rest.includes("--dry-run"))
+      ) {
+        if (!(await ctx.ui.confirm("Mesh administration", [cmd, ...rest].join(" ") + "?"))) return;
+      }
+      try {
+        const result = await run(process.execPath, [CLI, cmd, ...rest], 1200000);
+        ctx.ui.notify(result.trim(), "info");
+        if (
+          cmd === "setup" ||
+          cmd === "uninstall" ||
+          (["update", "rollback"].includes(cmd) && !rest.includes("--dry-run"))
+        )
+          await ctx.reload();
+      } catch (e) {
+        ctx.ui.notify(String(e), "error");
+      }
+    },
+  });
+
   let ctxRef: ExtensionContext | undefined;
   let me: Agent | undefined;
   let server: Server | undefined;
   const watchers: FSWatcher[] = [];
   let pinned = false; // name set by PI_MESH_NAME, a pi session name, or rename_self; otherwise follows the Rex tab
   let rexSyncing = false;
-  const loadedHash = fileHash(SELF_FILE);
   const sent: Record<string, number[]> = {};
 
   const fullName = (a: { host: string; name: string }) => `${a.host}/${a.name}`;
@@ -243,25 +248,6 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  // ---------- self-reload when this file is updated ----------
-  let reloading = false;
-  async function maybeSelfReload() {
-    const ctx = ctxRef as any;
-    if (reloading || !ctx?.hasUI || !me?.rex || fileHash(SELF_FILE) === loadedHash || !loadedHash) return;
-    if (!ctx.isIdle?.() || ctx.hasPendingMessages?.() || (ctx.ui.getEditorText?.() ?? "x") !== "") {
-      // Reconsider the update at the next settled turn.
-      return;
-    }
-    reloading = true;
-    try {
-      ctx.ui.setEditorText("/reload");
-      await new Promise((r) => setTimeout(r, 150));
-      await run(rexBin(), ["send", "-s", me.rex.session, "-b", me.rex.block, "\r"], 5_000);
-    } catch {
-      reloading = false;
-    }
-  }
-
   // ---------- dashboard: master shows every agent as a child status record ----------
   const dashIds = new Set<string>();
   let dashBusy = false;
@@ -324,7 +310,6 @@ export default function (pi: ExtensionAPI) {
   };
   const drainSoon = debounce(() => drainInbox());
   const dashSoon = debounce(() => reportDashboard(), 1500);
-  const reloadSoon = debounce(() => maybeSelfReload(), 500);
 
   function startSocket(path: string): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -480,9 +465,6 @@ export default function (pi: ExtensionAPI) {
     }
     save();
     watchDir(join(INBOX, id), () => drainSoon());
-    watchDir(join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "extensions"), (f) => {
-      if (!f || f === "pi-mesh.ts") reloadSoon();
-    }); // sync replaces via rename
     if (me.name === "master") {
       watchDir(AGENTS, () => dashSoon());
       dashSoon();
@@ -550,7 +532,6 @@ export default function (pi: ExtensionAPI) {
     syncRex();
     if (me.name === "master") dashSoon();
     drainSoon(); // anything that queued up during the turn
-    maybeSelfReload(); // an update that landed while we were busy
   });
 
   pi.on("session_info_changed", async (e: any) => {

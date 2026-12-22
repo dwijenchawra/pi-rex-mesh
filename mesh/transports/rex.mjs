@@ -1,10 +1,10 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { config, root as MESH, home as AGENT_DIR, piDir } from "../core/paths.mjs";
-import { FILES } from "../install.mjs";
+import { config, root as MESH, home as AGENT_DIR } from "../core/paths.mjs";
+
 const HERE = dirname(dirname(fileURLToPath(import.meta.url)));
 const STATE = join(MESH, "state");
 const REMOTE_PATH =
@@ -55,7 +55,6 @@ const writeJSON = (p, v) => {
   mkdirSync(dirname(p), { recursive: true });
   writeFileSync(p, JSON.stringify(v));
 };
-export const version = () => Number((readFileSync(join(MESH, "VERSION"), "utf8").match(/\d+/) || [0])[0]);
 // ---------- hosts ----------
 async function hostId(label) {
   const out = await rex(
@@ -165,7 +164,7 @@ export async function request(host, args) {
   const text = await remoteSh(
     host,
     `node "$HOME/.rex-mesh/mesh/meshctl.mjs" ${args.map(shq).join(" ")} --b64`,
-    args[0] === "spawn" ? 50 : 30,
+    args[0] === "release" ? 240 : args[0] === "spawn" ? 50 : 30,
   );
   if (text.startsWith('{"meshError":')) throw Error(JSON.parse(text).meshError);
   return text;
@@ -253,57 +252,4 @@ export async function discover() {
   }
   if (added.length) await rexHosts({ fresh: true });
   return { added, mirrored };
-}
-
-// Explicit pushes only. Listing agents never installs software or changes Rex's host list.
-export async function sync({ force = false, targets = [] } = {}) {
-  const h = await rexHosts({ fresh: true });
-  for (const target of targets) {
-    if (!h.hosts.some((x) => !x.self && x.label === target))
-      throw Error("Unknown remote Rex host: " + target);
-  }
-  const archive = execFileSync(
-    "tar",
-    [
-      "-czf",
-      "-",
-      "-C",
-      AGENT_DIR,
-      ...FILES.filter((f) => !f.startsWith("extensions/")),
-      "-C",
-      piDir,
-      "extensions/pi-mesh.ts",
-    ],
-    { env: { ...process.env, COPYFILE_DISABLE: "1" } },
-  ).toString("base64");
-  const report = [];
-  for (const { label, self, ok } of h.hosts) {
-    if (self || (targets.length && !targets.includes(label))) continue;
-    if (!ok) {
-      report.push({ host: label, error: "unreachable" });
-      continue;
-    }
-    try {
-      const script = `set -e
-				cd "$HOME"
-				unset PI_CODING_AGENT_DIR
-				old=0
-				if test -f .rex-mesh/mesh/VERSION; then old=$(cat .rex-mesh/mesh/VERSION); elif test -f .pi/agent/mesh/VERSION; then old=$(cat .pi/agent/mesh/VERSION); fi
-				if test ${force ? 1 : 0} = 0 && test "$old" -ge ${version()}; then echo "Already at v$old"; exit 0; fi
-				tmp=$(mktemp -d)
-				trap 'rm -rf "$tmp"' EXIT
-				printf %s ${archive} | base64 -d | tar -xzf - -C "$tmp"
-				node "$tmp/mesh/install.mjs" install ${force ? "--force" : ""}`;
-      const output = await remoteSh(
-        label,
-        `result=$(sh -c ${shq(script)} 2>&1); status=$?; printf 'MESH>%s<MESH\\n' "$(printf '%s:%s' "$status" "$result" | base64 | tr -d '\\n')"`,
-        60,
-      );
-      if (!output.startsWith("0:")) throw Error(output || "Missing installer response");
-      report.push({ host: label, result: output.slice(2) });
-    } catch (err) {
-      report.push({ host: label, error: err.message });
-    }
-  }
-  return { report };
 }

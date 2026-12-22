@@ -10,8 +10,10 @@ const home = homedir();
 const dir = dirname(dirname(fileURLToPath(import.meta.url)));
 const cli = join(dir, "../bin/mesh-tool");
 const path = [
+  dirname(process.execPath),
   join(dir, "../bin"),
   join(home, ".pi/agent/bin"),
+  join(home, ".local/share/pi-node/current/bin"),
   join(home, ".local/bin"),
   "/opt/homebrew/bin",
   "/usr/local/bin",
@@ -71,8 +73,8 @@ export async function service(action) {
     // Boot out gracefully so the LocalAPI subprocess exits with the daemon.
     return mac ? service("install") : run("restart", label);
   }
-  mkdirSync(join(dir, "tailnet"), { recursive: true, mode: 0o700 });
-  const args = [process.execPath, cli, "serve"];
+  mkdirSync(join(home, ".rex-mesh/mesh/tailnet"), { recursive: true, mode: 0o700 });
+  const args = [process.execPath, cli, "supervise"];
   const plist =
     '<?xml version="1.0" encoding="UTF-8"?>\n<!-- ' +
     marker +
@@ -88,7 +90,7 @@ export async function service(action) {
     "</string></dict>" +
     "<key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>20</integer>" +
     "<key>StandardErrorPath</key><string>" +
-    xml(join(dir, "tailnet/service.log")) +
+    xml(join(home, ".rex-mesh/mesh/tailnet/service.log")) +
     "</string></dict></plist>\n";
   const systemd = [
     "# " + marker,

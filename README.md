@@ -23,37 +23,30 @@ Choose `--transport` before the command or within the spawn options. For existin
 
 **tmux** runs on a dedicated socket called `rex-mesh`. Use the attach command printed by spawn on the receiving computer. For example, `tmux -L rex-mesh attach -t mesh-reviewer`. Detach with Ctrl+B then D. Use `tmux -L rex-mesh ls` to list sessions or type `/quit` in the agent to exit. Detached sessions can survive terminal disconnections but do not automatically restart after reboot.
 
-**Rex** uses a hidden terminal for remote operations. The Rex launcher opens a tab in the receiving computer's local `mesh-agents` session. A direct request with the Rex launcher uses Rex only for the terminal. A direct request with tmux needs no Rex installation. `mesh-tool sync` uses Rex. Tailscale discovery and local installation work independently of Rex.
+**Rex** uses a hidden terminal for remote operations. The Rex launcher opens a tab in the receiving computer's local `mesh-agents` session. A direct request with the Rex launcher uses Rex only for the terminal. A direct request with tmux needs no Rex installation. Tailscale discovery and local installation work independently of Rex.
 
 ## Install
 
-Use macOS or Linux with **Node.js 22.13+**, Rex or tmux, Pi or Codex, `tar` and `base64`. Make sure `node`, the desired harness CLI and the chosen launcher are on PATH in the receiving service or Rex shell. Use a recent Pi with TypeBox and the `agent_settled` extension event. The core uses Node built-ins and Pi's extension loader; no `npm install` is needed.
+Install Pi (tested with 1.10.0), Node.js 22.19+, npm, Git with SSH signature support, OpenSSH and Rex or tmux on each Mac or Linux host. Pi manages the package even if all your workers run Codex. Make the tools available to the service and remote shells. Use the default Pi agent directory.
 
-**Trust boundary** — Only enroll computers you trust with shell access. By default a trusted peer can inspect recent conversations, wake agents and launch processes in arbitrary working directories. Rex uses its own access controls. Tailscale lets you restrict which mesh operations each peer can request. Sending instructions to an agent can still trigger its tools.
+**Trust boundary** — Only enroll computers you trust with shell access. A peer may inspect recent conversations, wake agents or launch processes in arbitrary working directories. Sending instructions to an agent can trigger its tools. Limit access with tailnet policy and mesh permissions.
 
 ```sh
-git clone https://github.com/dwijenchawra/pi-rex-mesh.git
-cd pi-rex-mesh
-./install.sh --dry-run
-./install.sh
-export PATH="$HOME/.rex-mesh/bin:$PATH"
-mesh-tool version
+pi install git:github.com/dwijenchawra/pi-rex-mesh@v0.25.0
+node "$HOME/.pi/agent/git/github.com/dwijenchawra/pi-rex-mesh/bin/mesh-tool" setup worker
+export PATH="$HOME/.local/bin:$PATH"
+mesh-tool status
 ```
 
-Use the Rex setup below for an existing Rex network. For direct connections, follow the Tailscale setup on each host. The installer leaves runtime configuration local.
+Choose a unique label in place of `worker`. For a new install you can also run `/mesh setup worker` in Pi after installation. Setup defaults to Tailscale and tmux on a fresh host. Prepare Tailscale first or append `--rex-only` to use Rex and skip service installation. Existing configurations keep their settings. First install trusts the chosen source. For a verified bootstrap check the tag against an independently trusted key and install its full commit ID.
+
+For a stock v24 upgrade, use the shell commands above with the existing host label before opening Pi. Setup checks the installer receipt and file hashes, moves old code to `~/.rex-mesh/mesh/backups/v24-*` and leaves compatibility links. State, certificates, inboxes and Pi sessions stay in place. Resolve modifications before retrying. If service installation fails after migration, correct the service prerequisites and rerun setup.
 
 Start `pi` in a Rex tab, or run `/reload` in an existing session. Ask Pi to **list agents**. For a predictable name, start it as `PI_MESH_NAME=planner pi`. Otherwise the agent follows its Pi session or Rex tab name. You can ask it to rename itself later.
 
 ### Add a second machine with Rex
 
-Configure Rex so each machine can reach the other, using consistent labels, including a label for the local host. Check `mesh-tool hosts` on the source. For a peer named `worker`:
-
-```sh
-rex -S worker whoami --json
-mesh-tool sync worker
-```
-
-Start or reload Pi on `worker`. Verify with `mesh-tool list`. Alternatively, clone and run the installer independently on both machines. There is no permanent primary node.
+Repeat the package installation and setup on the other host. Configure Rex with consistent labels on both sides, including a label for the local host. Check `mesh-tool hosts` on the source. For a peer named `worker` try the following commands.
 
 ```sh
 mesh-tool spawn worker reviewer '~' 'Review the current project instructions and summarize them.'
@@ -67,12 +60,10 @@ mesh-tool deliver worker/reviewer 'What did you find?'
 
 Install the native Tailscale CLI and OpenSSL on every host. Each needs a local Tailscale IPv4 address and inbound access from intended peers on TCP 47639 for mutual TLS and 47640 for discovery. Limit both ports with tailnet policy. No public listener or central coordinator is required.
 
-On each new machine, choose a unique label. `init` writes a new `~/.rex-mesh/mesh.json` with Tailscale and tmux defaults. If you already have a configuration, preserve it and set `self` to the existing mesh label.
+Setup without `--rex-only` installs the listener. If adding Tailscale to an existing Rex machine run `mesh-tool service install` first.
 
 ```sh
-mesh-tool init worker
 mesh-tool doctor
-mesh-tool service install
 mesh-tool discover
 ```
 
@@ -136,26 +127,26 @@ If Rex address books differ, put a `routes` object mapping mesh labels to existi
 
 ## Updates and removal
 
-When upgrading v20, run `./install.sh --dry-run` and inspect the plan. Installation moves the managed mesh directory, CLI and configuration from `~/.pi/agent` to `~/.rex-mesh` and leaves compatibility links. The Pi extension stays in `~/.pi/agent/extensions`. Existing keys, session data, routes and inboxes move with the installation. Conflicting paths stop migration. Keep all hosts on the same version. On each direct host run `mesh-tool service install` again to update its service paths, then `mesh-tool doctor`. The first refresh associates legacy pins with visible Tailscale IDs using their previous addresses. Check the reported identities and resolve missing or reassigned addresses before migration.
+Run `/mesh status`, `/mesh update`, `/mesh update all --dry-run`, `/mesh update all` or `/mesh rollback` in Pi. The equivalent CLI works from any directory.
 
 ```sh
-git pull --ff-only
-./install.sh
-mesh-tool sync worker     # one named peer
-mesh-tool sync            # all other configured Rex hosts
-./uninstall.sh --dry-run
-./uninstall.sh            # local only; repeat on other hosts as needed
+mesh-tool update --dry-run
+mesh-tool update --version 0.25.0
+mesh-tool --transport rex update --all --dry-run
+mesh-tool --transport tailscale update --all
+mesh-tool rollback worker
+mesh-tool uninstall
 ```
 
-- Sync is **explicit**. Listing agents does not distribute code or turn on Tailscale. Sync ships the installed files, not the checkout, and skips peers with the same or a higher `mesh/VERSION`. `--force` permits downgrades and replacement of modified files. Review targets first.
-- Installation records hashes in `~/.rex-mesh/mesh/installed.json`. Conflicting unmanaged files or local edits stop installation or removal. Inspect first; `./install.sh --force` can migrate an older manual install. Replaced and removed files are backed up under `mesh/backups/`. A backup is not automatically restored by uninstall.
-- Restart Pi or run `/reload` after changes. Uninstall does not stop running agents, remove runtime data or modify Rex configuration. An installed peer can reinstall the package if explicitly synced to this host.
-- Local installs honor `PI_CODING_AGENT_DIR`. Remote operations assume the default `~/.rex-mesh` on the target. Long socket paths use a random short path under `/tmp`. A failed socket bind stops registration.
-- This package excludes Slack, journal tooling, personal Rex menus, credentials, transcripts and host configuration. No `master` agent is required.
+- Updates are explicit. Each host fetches the stable Git tag from GitHub, verifies its SSH signature against `~/.rex-mesh/release-signers` and checks the version and commit. Setup copies the initial public signer once. Rotate trust locally. Avoid editing the managed checkout or overriding the Pi pin.
+- Direct update and rollback requests are denied by default. To grant one enrolled computer permission, add `"updatePeers": ["operator"]` to each receiving host's `~/.rex-mesh/mesh.json`, using its actual label, then restart the service. Rex uses existing shell authority.
+- A fleet run checks all selected hosts before changes, applies sequentially with the caller last, and stops on failure. Hosts already updated stay updated. The helper restores the prior pin if installation, CLI validation or listener handoff fails. A failed subsequent network ping stops the run for inspection. Check `~/.rex-mesh/updates.jsonl` for outcomes. One explicit rollback is available after a successful package upgrade. The v24 migration uses a separate file backup.
+- The supervisor hands off to a fresh listener while the existing connection returns its result. Service definition or supervisor changes require a separate service reinstall. Reload other Pi sessions with `/reload` and restart existing Codex workers when convenient.
+- Use `/mesh uninstall` or `mesh-tool uninstall` locally on each machine. This removes the managed service, CLI links and Pi registration while keeping runtime data and backups. Plain `pi remove` skips service cleanup.
 
 ## Internals
 
-`mesh/core` handles routing, registration, launch reservations and durable delivery. `mesh/transports` implements Rex and direct Tailscale transport. `mesh/launchers` opens terminals. `mesh/harnesses` builds commands and normalizes transcripts. `extensions/pi-mesh.ts` owns the Pi lifecycle. `mesh/worker.mjs` manages the Codex inbox and `mesh/codex.mjs` drives app-server. `mesh/install.mjs` defines the sync allowlist.
+`mesh/core` handles routing, registration, launch reservations and durable delivery. `mesh/transports` implements Rex and direct Tailscale transport. `mesh/launchers` opens terminals. `mesh/harnesses` builds commands and normalizes transcripts. `extensions/pi-mesh.ts` owns the Pi lifecycle. `mesh/worker.mjs` manages the Codex inbox and `mesh/codex.mjs` drives app-server. `mesh/fleet.mjs` coordinates upgrades and `mesh/release.mjs` verifies and applies pins.
 
 Protocol v1 uses bounded JSON requests over mutual TLS. Each agent instance has a registry entry and Unix socket. A sender stages the message, records a receipt, then atomically publishes it before signaling the socket. A retry can complete an interrupted publish. Receipt files persist under `mesh/receipts`. A receipt confirms queueing only. An interrupted turn may replay. Sending to an offline agent fails.
 
@@ -166,4 +157,4 @@ node --test mesh/ipc.test.mjs tests/*.test.mjs
 sh tests/package.sh
 ```
 
-The transport tests use a local TLS server and temporary identities. The harness tests cover command selection, queue ordering, sender identity, transcript parsing and a simulated Codex stdio protocol. The IPC tests load the extension with a stub Pi API. The package test runs the real installer, CLI and remote payload against a fake Rex in temporary home directories, including a path with spaces. Neither test needs a live agent. Bump `mesh/VERSION` for each distributed release; it is installed last.
+The transport tests use a local TLS server and temporary identities. The harness tests cover command selection, queue ordering, sender identity, transcript parsing and a simulated Codex stdio protocol. The IPC tests load the extension with a stub Pi API. The package test uses real Pi with temporary homes, a local Git remote and disposable signing keys. It exercises command registration, updates, rollback, failure recovery, unsigned release rejection and uninstall. Release tags must match the package version. Keep `mesh/VERSION` above legacy installer versions.

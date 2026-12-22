@@ -7,6 +7,10 @@ import { confirmedSpawn } from "./core/reservations.mjs";
 export { listAgents, readAgent, deliver };
 export { knock } from "./core/registry.mjs";
 export async function dispatch([cmd, ...args], peer) {
+  if (cmd === "release") {
+    const { receiveRelease } = await import("./fleet.mjs");
+    return receiveRelease(args[0], peer);
+  }
   if (cmd === "ping") return "ok";
   if (cmd === "list") return listAgents();
   if (cmd === "read") return readAgent(args[0], Math.max(1, Math.min(100, Number(args[1]) || 20)));

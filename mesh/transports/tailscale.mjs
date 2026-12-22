@@ -1,3 +1,5 @@
+import { version } from "../core/package.mjs";
+import { once } from "node:events";
 import { PROTOCOL_VERSION } from "../core/protocol.mjs";
 import { watchNetwork, coalesce } from "./events.mjs";
 import tls from "node:tls";
@@ -132,7 +134,7 @@ export function request(cfg, label, operation, args = [], port = defaultPort) {
     });
     const deadline = setTimeout(
       () => socket.destroy(Error("Tailscale request timed out")),
-      operation === "spawn" ? 45000 : 8000,
+      operation === "release" ? 240000 : operation === "spawn" ? 45000 : 8000,
     );
     socket.on("error", reject);
     socket.on("close", () => {
@@ -162,7 +164,7 @@ export function serve(cfg, dispatch, port = defaultPort) {
     receive(socket, 256 << 10, (frame) => {
       const { v, id, operation, args } = frame;
       if (v !== PROTOCOL_VERSION || typeof id !== "string" || !Array.isArray(args)) return socket.destroy();
-      socket.setTimeout(50000);
+      socket.setTimeout(operation === "release" ? 240000 : 50000);
       const reply = (data) => socket.end(JSON.stringify({ id, ...data }) + "\n");
       Promise.resolve()
         .then(() => cfg.authorize?.(peer, operation))
@@ -203,7 +205,7 @@ async function snapshot(network) {
   }
   const cfg = settings(config.self, entries);
   cfg.authorize = (peer, operation) => {
-    if (config.permissions && operation !== "ping") {
+    if (config.permissions && !["ping", "release"].includes(operation)) {
       const grants = Object.hasOwn(config.permissions, peer.label) ? config.permissions[peer.label] : [];
       if (!Array.isArray(grants) || !grants.includes(operation === "changed" ? "list" : operation))
         throw Error("Operation denied by mesh permissions");
@@ -250,7 +252,14 @@ export async function serveMesh() {
   const { find } = await import("../core/registry.mjs");
   const agents = join(meshRoot, "agents");
   for (const dir of [agents, root]) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  let key, topology, listener, beacon, current, notice;
+  let key,
+    topology,
+    listener,
+    beacon,
+    current,
+    notice,
+    draining = false;
+  const loadedVersion = version();
   const fatal = (err) => {
     console.error("Mesh subscription stopped:", err.message);
     process.exit(1);
@@ -285,6 +294,7 @@ export async function serveMesh() {
   const refresh = coalesce(async () => {
     const network = await inventory();
     const { entries, me, cfg } = await snapshot(network);
+    if (draining) return;
     const next = JSON.stringify([entries, me]);
     const view = JSON.stringify(network.nodes.sort((a, b) => a.id.localeCompare(b.id)));
     const pinsChanged = next !== key;
@@ -298,6 +308,8 @@ export async function serveMesh() {
         entries.find((p) => p.self === config.self),
         () => discover(),
       );
+      await Promise.all([once(listener, "listening"), once(beacon, "listening")]);
+      if (!key) process.send?.({ event: "ready", version: loadedVersion });
       key = next;
     }
     if (pinsChanged || view !== topology) {
@@ -317,6 +329,32 @@ export async function serveMesh() {
   });
   registry.on("error", fatal);
   const stop = watchNetwork(() => void refresh(), fatal);
+  if (process.send) {
+    process.once("disconnect", () => {
+      stop();
+      process.exit(0);
+    });
+    process.on("message", (command) => {
+      if (command !== "drain" || draining) return;
+      draining = true;
+      pins.close();
+      registry.close();
+      stop();
+      clearTimeout(notice);
+      // close() releases the listening port synchronously, draining in-flight requests.
+      beacon.close();
+      let flushed = false,
+        closed = false;
+      listener.close(() => {
+        closed = true;
+        if (flushed) process.exit(0);
+      });
+      process.send({ event: "draining" }, () => {
+        flushed = true;
+        if (closed) process.exit(0);
+      });
+    });
+  }
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => {
       stop();

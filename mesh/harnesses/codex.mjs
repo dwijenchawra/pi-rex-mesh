@@ -7,5 +7,5 @@ export const codex = {
   command: "codex",
   loginCheck: ["login", "status"],
   format: workerItem,
-  launch: (name, input) => 'exec node "$HOME/.rex-mesh/mesh/codex.mjs" ' + name + input,
+  launch: (name, input) => 'exec "$HOME/.rex-mesh/bin/mesh-tool" codex ' + name + input,
 };

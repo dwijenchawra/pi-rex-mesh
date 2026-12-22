@@ -15,4 +15,5 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: node --test mesh/ipc.test.mjs tests/*.test.mjs
+      - run: npm install -g @earendil-works/pi-coding-agent@1.10.0
       - run: sh tests/package.sh
