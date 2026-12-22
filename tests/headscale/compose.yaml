@@ -1,0 +1,21 @@
+x-peer: &peer
+  build:
+    context: ../..
+    dockerfile: tests/headscale/Dockerfile
+  cap_add: [NET_ADMIN]
+  devices: [/dev/net/tun:/dev/net/tun]
+
+services:
+  control:
+    image: headscale/headscale:0.29.8
+    command: serve
+    volumes:
+      - ./config.yaml:/etc/headscale/config.yaml:ro
+  alice:
+    <<: *peer
+  bob:
+    <<: *peer
+
+networks:
+  default:
+    internal: true

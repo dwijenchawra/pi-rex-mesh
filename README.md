@@ -150,11 +150,19 @@ mesh-tool uninstall
 
 Protocol v1 uses bounded JSON requests over mutual TLS. Each agent instance has a registry entry and Unix socket. A sender stages the message, records a receipt, then atomically publishes it before signaling the socket. A retry can complete an interrupted publish. Receipt files persist under `mesh/receipts`. A receipt confirms queueing only. An interrupted turn may replay. Sending to an offline agent fails.
 
-## Development
+## What CI covers
 
-```sh
-node --test mesh/ipc.test.mjs tests/*.test.mjs
-sh tests/package.sh
-```
+| Check | What must work |
+| --- | --- |
+| `npm test` on Linux and macOS, Node 22 and 24 | Local delivery and recovery, certificate checks, event handling and worker behavior. Real Pi installs from a temporary Git remote, loads the command, upgrades, rolls back, recovers from a broken release and rejects an unsigned tag. |
+| `bash tests/headscale/run.sh` on Linux | Two Tailscale clients join a disposable Headscale network. After the tunnel is ready, both mesh services must discover each other automatically and wait for approval. Each side verifies the other’s identity against its actual certificate, then launches Pi on the other host through tmux. |
 
-The transport tests use a local TLS server and temporary identities. The harness tests cover command selection, queue ordering, sender identity, transcript parsing and a simulated Codex stdio protocol. The IPC tests load the extension with a stub Pi API. The package test uses real Pi with temporary homes, a local Git remote and disposable signing keys. It exercises command registration, updates, rollback, failure recovery, unsigned release rejection and uninstall. Release tags must match the package version. Keep `mesh/VERSION` above legacy installer versions.
+The network test asks one Pi to send a message. A local model fixture supplies the tool call. The real Pi extension must deliver it over mutual TLS. The test reads the remote transcript and passes only when the receiving Pi records a response based on the expected sender and message.
+
+To run it locally use Linux with Docker Compose v2+, Bash, jq and `/dev/net/tun`. The containers need `NET_ADMIN` for their own network interfaces. They run on an internal Docker network with no published ports. No tailnet credentials, model account or persistent control server are needed.
+
+The test covers initial discovery on an established tunnel. It does not exercise reconnection, DERP relay fallback, real inference, Rex, a live Codex server, OS service managers or a fleet upgrade. Codex protocol tests use a simulated server.
+
+The workflow runs only for public repositories on standard GitHub-hosted runners. Jobs time out after ten minutes and upload no caches or artifacts.
+
+Release tags must match the package version. Keep `mesh/VERSION` above legacy installer versions.

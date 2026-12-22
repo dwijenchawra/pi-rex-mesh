@@ -4,6 +4,8 @@ permissions:
   contents: read
 jobs:
   test:
+    if: github.event.repository.visibility == 'public'
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -11,10 +13,21 @@ jobs:
         node: [22, 24]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
+          package-manager-cache: false
           node-version: ${{ matrix.node }}
       - run: node --test mesh/ipc.test.mjs tests/*.test.mjs
       - run: npm install -g @earendil-works/pi-coding-agent@1.10.0
       - run: sh tests/package.sh
+
+  headscale:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: bash tests/headscale/run.sh
